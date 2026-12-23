@@ -176,6 +176,20 @@ pub mod model {
         pick_thumb(thumbs, min_px).map(|t| t.url.as_str())
     }
 
+    pub fn ytimg_max(url: &str) -> Option<String> {
+        let id = url.split_once("i.ytimg.com/vi/")?.1.split('/').next().filter(|id| !id.is_empty())?;
+        Some(format!("https://i.ytimg.com/vi/{id}/maxresdefault.jpg"))
+    }
+
+    pub fn sized(url: &str, px: u32) -> String {
+        if (url.contains("googleusercontent.com") || url.contains("ggpht.com"))
+            && let Some(i) = url.rfind('=')
+        {
+            return format!("{}=w{px}-h{px}-l90-rj", &url[..i]);
+        }
+        ytimg_max(url).unwrap_or_else(|| url.to_owned())
+    }
+
     #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
     pub enum Target {
         Song(Track),

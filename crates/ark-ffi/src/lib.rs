@@ -65,6 +65,7 @@ pub struct TrackSummary {
     pub artist: String,
     pub duration_secs: Option<u32>,
     pub thumbnail_url: Option<String>,
+    pub hi_res_thumbnail_url: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -106,6 +107,7 @@ pub struct MoodOut {
 #[derive(Serialize)]
 pub struct ExploreOut {
     pub top_tracks: Vec<TrackSummary>,
+    pub new_releases: Vec<CardSummary>,
     pub playlists: Vec<CardSummary>,
     pub moods: Vec<MoodOut>,
 }
@@ -184,8 +186,10 @@ fn state() -> &'static BridgeState {
             let _ = std::fs::create_dir_all(&d);
             d
         });
+        let api = ytmapi::Api::new(&data_dir);
+        api.set_locale(locale::Locale { hl: "en", gl: "IN" });
         BridgeState {
-            api: ytmapi::Api::new(&data_dir),
+            api,
             solver: jsc::Solver::new(&data_dir),
             lyrics: lyrics::Client::new(proxy::http(), &data_dir),
             data_dir,
@@ -195,7 +199,8 @@ fn state() -> &'static BridgeState {
 }
 
 fn track_summary(t: model::Track) -> TrackSummary {
-    let thumbnail_url = model::pick(&t.thumbs, 300).map(str::to_owned);
+    let thumbnail_url = model::pick(&t.thumbs, 226).map(|u| model::sized(u, 240));
+    let hi_res_thumbnail_url = model::pick(&t.thumbs, 544).map(|u| model::sized(u, 800));
     let artist = t.artist_line();
     TrackSummary {
         id: t.id,
@@ -203,6 +208,7 @@ fn track_summary(t: model::Track) -> TrackSummary {
         title: t.title,
         duration_secs: t.duration,
         thumbnail_url,
+        hi_res_thumbnail_url,
     }
 }
 
@@ -300,11 +306,25 @@ pub fn home_feed_json(params: Option<&str>) -> anyhow::Result<String> {
 
 pub fn explore_json() -> anyhow::Result<String> {
     let st = state();
+    st.api.set_locale(locale::Locale { hl: "en", gl: "IN" });
     let auth = st.session.lock().unwrap().is_some();
-    let (charts_res, moods_res) = runtime().block_on(async {
-        tokio::join!(ytm::charts(&st.api), ytm::moods(&st.api, auth))
+    let (charts_res, moods_res, releases_res) = runtime().block_on(async {
+        tokio::join!(
+            ytm::charts(&st.api),
+            ytm::moods(&st.api, auth),
+            ytm::new_albums(&st.api, auth),
+        )
     });
     let charts = charts_res?;
+    let mut top_tracks: Vec<TrackSummary> = charts.top.into_iter().map(track_summary).collect();
+    let playlists: Vec<CardSummary> = charts.playlists.into_iter().filter_map(card_summary).collect();
+    // If IN charts returns playlist cards without inline tracks, load the first chart playlist's songs.
+    if top_tracks.is_empty()
+        && let Some(first) = playlists.first()
+        && let Ok(col) = runtime().block_on(ytm::playlist(&st.api, &first.id, auth, Some(20)))
+    {
+        top_tracks = col.tracks.into_iter().map(track_summary).collect();
+    }
     let moods = moods_res
         .unwrap_or_default()
         .into_iter()
@@ -315,11 +335,34 @@ pub fn explore_json() -> anyhow::Result<String> {
             color: m.color,
         })
         .collect();
+    let new_releases = releases_res
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(card_summary)
+        .collect();
     Ok(serde_json::to_string(&ExploreOut {
-        top_tracks: charts.top.into_iter().map(track_summary).collect(),
-        playlists: charts.playlists.into_iter().filter_map(card_summary).collect(),
+        top_tracks,
+        new_releases,
+        playlists,
         moods,
     })?)
+}
+
+pub fn set_like_json(video_id: &str, like: bool) -> anyhow::Result<String> {
+    let st = state();
+    anyhow::ensure!(st.session.lock().unwrap().is_some(), "Sign in to like songs");
+    runtime().block_on(ytm::set_like(&st.api, video_id, like))?;
+    Ok(serde_json::json!({ "liked": like }).to_string())
+}
+
+pub fn liked_ids_json() -> anyhow::Result<String> {
+    let st = state();
+    if st.session.lock().unwrap().is_none() {
+        return Ok("[]".to_owned());
+    }
+    let col = runtime().block_on(ytm::playlist(&st.api, ytm::LIBRARY_SONGS, true, Some(200)))?;
+    let ids: Vec<String> = col.tracks.into_iter().map(|t| t.id).collect();
+    Ok(serde_json::to_string(&ids)?)
 }
 
 pub fn mood_page_json(params: &str) -> anyhow::Result<String> {
@@ -575,6 +618,28 @@ mod android_jni {
             }
             (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => serde_json::json!({ "error": format!("{e:#}") }).to_string(),
         };
+        into_jstring(env, out)
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_dev_ark_proof_ArkBridge_setLike(
+        mut env: JNIEnv,
+        _class: JClass,
+        video_id: JString,
+        like: jboolean,
+    ) -> jstring {
+        let out = match get_str(&mut env, &video_id) {
+            Ok(id) => crate::set_like_json(&id, like != 0)
+                .unwrap_or_else(|e| serde_json::json!({ "error": format!("{e:#}") }).to_string()),
+            Err(e) => serde_json::json!({ "error": format!("{e:#}") }).to_string(),
+        };
+        into_jstring(env, out)
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_dev_ark_proof_ArkBridge_likedIds(env: JNIEnv, _class: JClass) -> jstring {
+        let out = crate::liked_ids_json()
+            .unwrap_or_else(|e| serde_json::json!({ "error": format!("{e:#}") }).to_string());
         into_jstring(env, out)
     }
 

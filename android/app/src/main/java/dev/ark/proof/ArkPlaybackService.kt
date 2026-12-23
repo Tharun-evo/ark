@@ -327,13 +327,13 @@ class ArkPlaybackService : MediaSessionService() {
         val uiState: StateFlow<PlaybackUiState> = _uiState.asStateFlow()
 
         fun buildMediaItem(track: TrackItem, streamUrl: String): MediaItem {
+            val art = track.hiResThumbnailUrl?.takeIf { it.isNotBlank() }
+                ?: track.thumbnailUrl?.takeIf { it.isNotBlank() }
             val meta = MediaMetadata.Builder()
                 .setTitle(track.title)
                 .setArtist(track.artist)
                 .apply {
-                    track.thumbnailUrl?.takeIf { it.isNotBlank() }?.let {
-                        setArtworkUri(Uri.parse(it))
-                    }
+                    art?.let { setArtworkUri(Uri.parse(it)) }
                 }
                 .build()
             return MediaItem.Builder()
@@ -351,6 +351,7 @@ class ArkPlaybackService : MediaSessionService() {
                 artist = o.optString("artist", ""),
                 durationSecs = if (o.isNull("duration_secs")) null else o.getInt("duration_secs"),
                 thumbnailUrl = if (o.isNull("thumbnail_url")) null else o.optString("thumbnail_url").takeIf { it.isNotBlank() },
+                hiResThumbnailUrl = if (o.isNull("hi_res_thumbnail_url")) null else o.optString("hi_res_thumbnail_url").takeIf { it.isNotBlank() },
             )
         }
     }

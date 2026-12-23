@@ -18,5 +18,7 @@ object ArkBridge {
     external fun library(): String
     external fun openCollection(id: String, isAlbum: Boolean): String
     external fun fetchLyrics(videoId: String, title: String, artist: String, durationSecs: Int): String
+    external fun setLike(videoId: String, like: Boolean): String
+    external fun likedIds(): String
     external fun resolveStream(videoId: String): String
 }
