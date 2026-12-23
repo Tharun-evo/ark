@@ -84,6 +84,33 @@ pub struct HomeShelfSummary {
 }
 
 #[derive(Serialize)]
+pub struct ChipOut {
+    pub title: String,
+    pub params: Option<String>,
+    pub selected: bool,
+}
+
+#[derive(Serialize)]
+pub struct HomePageOut {
+    pub chips: Vec<ChipOut>,
+    pub shelves: Vec<HomeShelfSummary>,
+}
+
+#[derive(Serialize)]
+pub struct MoodOut {
+    pub title: String,
+    pub params: String,
+    pub color: u32,
+}
+
+#[derive(Serialize)]
+pub struct ExploreOut {
+    pub top_tracks: Vec<TrackSummary>,
+    pub playlists: Vec<CardSummary>,
+    pub moods: Vec<MoodOut>,
+}
+
+#[derive(Serialize)]
 pub struct LibrarySummary {
     pub playlists: Vec<CardSummary>,
     pub albums: Vec<CardSummary>,
@@ -223,12 +250,8 @@ pub fn search_songs_json(query: &str) -> anyhow::Result<String> {
     Ok(serde_json::to_string(&out)?)
 }
 
-pub fn home_feed_json() -> anyhow::Result<String> {
-    let st = state();
-    let auth = st.session.lock().unwrap().is_some();
-    let page = runtime().block_on(ytm::home(&st.api, None, auth, false))?;
-    let shelves: Vec<HomeShelfSummary> = page
-        .shelves
+fn convert_shelves(shelves: Vec<model::Shelf>) -> Vec<HomeShelfSummary> {
+    shelves
         .into_iter()
         .filter_map(|s| {
             let (tracks, cards) = match s.kind {
@@ -255,8 +278,55 @@ pub fn home_feed_json() -> anyhow::Result<String> {
                 Some(HomeShelfSummary { title: s.title, tracks, cards })
             }
         })
+        .collect()
+}
+
+pub fn home_feed_json(params: Option<&str>) -> anyhow::Result<String> {
+    let st = state();
+    let auth = st.session.lock().unwrap().is_some();
+    let page = runtime().block_on(ytm::home(&st.api, params, auth, false))?;
+    let chips = page
+        .chips
+        .into_iter()
+        .map(|c| ChipOut {
+            title: c.title,
+            params: c.params,
+            selected: c.selected,
+        })
         .collect();
-    Ok(serde_json::to_string(&shelves)?)
+    let shelves = convert_shelves(page.shelves);
+    Ok(serde_json::to_string(&HomePageOut { chips, shelves })?)
+}
+
+pub fn explore_json() -> anyhow::Result<String> {
+    let st = state();
+    let auth = st.session.lock().unwrap().is_some();
+    let (charts_res, moods_res) = runtime().block_on(async {
+        tokio::join!(ytm::charts(&st.api), ytm::moods(&st.api, auth))
+    });
+    let charts = charts_res?;
+    let moods = moods_res
+        .unwrap_or_default()
+        .into_iter()
+        .flat_map(|g| g.moods)
+        .map(|m| MoodOut {
+            title: m.title,
+            params: m.params,
+            color: m.color,
+        })
+        .collect();
+    Ok(serde_json::to_string(&ExploreOut {
+        top_tracks: charts.top.into_iter().map(track_summary).collect(),
+        playlists: charts.playlists.into_iter().filter_map(card_summary).collect(),
+        moods,
+    })?)
+}
+
+pub fn mood_page_json(params: &str) -> anyhow::Result<String> {
+    let st = state();
+    let auth = st.session.lock().unwrap().is_some();
+    let page = runtime().block_on(ytm::mood(&st.api, params, auth))?;
+    Ok(serde_json::to_string(&convert_shelves(page.shelves))?)
 }
 
 pub fn library_json() -> anyhow::Result<String> {
@@ -435,8 +505,35 @@ mod android_jni {
     }
 
     #[unsafe(no_mangle)]
-    pub extern "system" fn Java_dev_ark_proof_ArkBridge_homeFeed(env: JNIEnv, _class: JClass) -> jstring {
-        let out = crate::home_feed_json().unwrap_or_else(|e| serde_json::json!({ "error": format!("{e:#}") }).to_string());
+    pub extern "system" fn Java_dev_ark_proof_ArkBridge_homeFeed(
+        mut env: JNIEnv,
+        _class: JClass,
+        params: JString,
+    ) -> jstring {
+        let p = get_str(&mut env, &params).ok().filter(|s| !s.is_empty());
+        let out = crate::home_feed_json(p.as_deref())
+            .unwrap_or_else(|e| serde_json::json!({ "error": format!("{e:#}") }).to_string());
+        into_jstring(env, out)
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_dev_ark_proof_ArkBridge_explore(env: JNIEnv, _class: JClass) -> jstring {
+        let out = crate::explore_json()
+            .unwrap_or_else(|e| serde_json::json!({ "error": format!("{e:#}") }).to_string());
+        into_jstring(env, out)
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_dev_ark_proof_ArkBridge_moodPage(
+        mut env: JNIEnv,
+        _class: JClass,
+        params: JString,
+    ) -> jstring {
+        let out = match get_str(&mut env, &params) {
+            Ok(p) => crate::mood_page_json(&p)
+                .unwrap_or_else(|e| serde_json::json!({ "error": format!("{e:#}") }).to_string()),
+            Err(e) => serde_json::json!({ "error": format!("{e:#}") }).to_string(),
+        };
         into_jstring(env, out)
     }
 

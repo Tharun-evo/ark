@@ -12,7 +12,9 @@ object ArkBridge {
     external fun init(dataDir: String)
     external fun setCookie(cookie: String)
     external fun searchSongs(query: String): String
-    external fun homeFeed(): String
+    external fun homeFeed(params: String): String
+    external fun explore(): String
+    external fun moodPage(params: String): String
     external fun library(): String
     external fun openCollection(id: String, isAlbum: Boolean): String
     external fun fetchLyrics(videoId: String, title: String, artist: String, durationSecs: Int): String

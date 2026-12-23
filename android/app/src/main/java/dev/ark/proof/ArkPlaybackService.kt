@@ -15,7 +15,6 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
-import androidx.media3.session.CommandButton
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import androidx.media3.session.SessionCommand
@@ -38,6 +37,7 @@ import org.json.JSONObject
 data class PlaybackUiState(
     val queue: List<TrackItem> = emptyList(),
     val queueIndex: Int = -1,
+    val sourceTitle: String = "Ark",
     val statusText: String? = null,
 )
 
@@ -53,6 +53,7 @@ class ArkPlaybackService : MediaSessionService() {
 
     private var queue: List<TrackItem> = emptyList()
     private var queueIndex: Int = -1
+    private var sourceTitle: String = "Ark"
     private var shuffle: Boolean = false
     private var repeat: Int = Player.REPEAT_MODE_OFF
 
@@ -119,17 +120,22 @@ class ArkPlaybackService : MediaSessionService() {
     }
 
     private fun updateUiState(status: String?) {
-        _uiState.value = PlaybackUiState(queue = queue, queueIndex = queueIndex, statusText = status)
+        _uiState.value = PlaybackUiState(
+            queue = queue,
+            queueIndex = queueIndex,
+            sourceTitle = sourceTitle,
+            statusText = status,
+        )
     }
 
-    private fun hasNext(): Boolean {
+    private fun hasNextItem(): Boolean {
         if (queue.isEmpty()) return false
         if (repeat == Player.REPEAT_MODE_ALL || repeat == Player.REPEAT_MODE_ONE) return true
         if (shuffle && queue.size > 1) return true
         return queueIndex + 1 < queue.size
     }
 
-    private fun hasPrevious(): Boolean {
+    private fun hasPreviousItem(): Boolean {
         if (queue.isEmpty()) return false
         if (repeat == Player.REPEAT_MODE_ALL || repeat == Player.REPEAT_MODE_ONE) return true
         return queueIndex > 0 || exoPlayer.currentPosition > 3000L
@@ -200,6 +206,8 @@ class ArkPlaybackService : MediaSessionService() {
         ): MediaSession.ConnectionResult {
             val sessionCommands = MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon()
                 .add(SessionCommand(CMD_SET_QUEUE, Bundle.EMPTY))
+                .add(SessionCommand(CMD_JUMP_TO, Bundle.EMPTY))
+                .add(SessionCommand(CMD_CLEAR_QUEUE, Bundle.EMPTY))
                 .build()
             val playerCommands = MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS.buildUpon()
                 .add(Player.COMMAND_SEEK_TO_NEXT)
@@ -221,15 +229,34 @@ class ArkPlaybackService : MediaSessionService() {
             customCommand: SessionCommand,
             args: Bundle,
         ): ListenableFuture<SessionResult> {
-            if (customCommand.customAction == CMD_SET_QUEUE) {
-                val json = args.getString(ARG_TRACKS_JSON) ?: "[]"
-                val index = args.getInt(ARG_INDEX, 0)
-                val parsed = runCatching { parseQueue(JSONArray(json)) }.getOrDefault(emptyList())
-                if (parsed.isNotEmpty()) {
-                    queue = parsed
-                    playAt(index.coerceIn(0, parsed.lastIndex))
+            when (customCommand.customAction) {
+                CMD_SET_QUEUE -> {
+                    val json = args.getString(ARG_TRACKS_JSON) ?: "[]"
+                    val index = args.getInt(ARG_INDEX, 0)
+                    sourceTitle = args.getString(ARG_SOURCE_TITLE) ?: "Ark"
+                    val parsed = runCatching { parseQueue(JSONArray(json)) }.getOrDefault(emptyList())
+                    if (parsed.isNotEmpty()) {
+                        queue = parsed
+                        playAt(index.coerceIn(0, parsed.lastIndex))
+                    }
+                    return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
                 }
-                return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                CMD_JUMP_TO -> {
+                    val index = args.getInt(ARG_INDEX, -1)
+                    if (index in queue.indices) {
+                        playAt(index)
+                    }
+                    return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                }
+                CMD_CLEAR_QUEUE -> {
+                    resolveJob?.cancel()
+                    exoPlayer.stop()
+                    exoPlayer.clearMediaItems()
+                    queue = emptyList()
+                    queueIndex = -1
+                    updateUiState(null)
+                    return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                }
             }
             return super.onCustomCommand(session, controller, customCommand, args)
         }
@@ -248,14 +275,14 @@ class ArkPlaybackService : MediaSessionService() {
         }
 
         override fun isCommandAvailable(command: Int): Boolean = when (command) {
-            COMMAND_SEEK_TO_NEXT, COMMAND_SEEK_TO_NEXT_MEDIA_ITEM -> hasNext()
-            COMMAND_SEEK_TO_PREVIOUS, COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM -> hasPrevious()
+            COMMAND_SEEK_TO_NEXT, COMMAND_SEEK_TO_NEXT_MEDIA_ITEM -> hasNextItem()
+            COMMAND_SEEK_TO_PREVIOUS, COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM -> hasPreviousItem()
             COMMAND_SET_SHUFFLE_MODE, COMMAND_SET_REPEAT_MODE -> true
             else -> super.isCommandAvailable(command)
         }
 
-        override fun hasNextMediaItem(): Boolean = hasNext()
-        override fun hasPreviousMediaItem(): Boolean = hasPrevious()
+        override fun hasNextMediaItem(): Boolean = hasNextItem()
+        override fun hasPreviousMediaItem(): Boolean = hasPreviousItem()
 
         override fun seekToNext() {
             playNext(auto = false)
@@ -284,15 +311,17 @@ class ArkPlaybackService : MediaSessionService() {
 
         override fun setRepeatMode(repeatMode: Int) {
             repeat = repeatMode
-            // Keep ExoPlayer's own repeat OFF so STATE_ENDED always triggers playNext(auto = true)
             super.setRepeatMode(REPEAT_MODE_OFF)
         }
     }
 
     companion object {
         const val CMD_SET_QUEUE = "dev.ark.proof.SET_QUEUE"
+        const val CMD_JUMP_TO = "dev.ark.proof.JUMP_TO"
+        const val CMD_CLEAR_QUEUE = "dev.ark.proof.CLEAR_QUEUE"
         const val ARG_TRACKS_JSON = "tracks_json"
         const val ARG_INDEX = "index"
+        const val ARG_SOURCE_TITLE = "source_title"
 
         private val _uiState = MutableStateFlow(PlaybackUiState())
         val uiState: StateFlow<PlaybackUiState> = _uiState.asStateFlow()

@@ -2,6 +2,7 @@ package dev.ark.proof
 
 import android.Manifest
 import android.content.ComponentName
+import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -15,20 +16,32 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
@@ -59,10 +72,22 @@ data class CardItem(
     val thumbnailUrl: String?,
 )
 
+data class ChipItem(
+    val title: String,
+    val params: String?,
+    val selected: Boolean,
+)
+
 data class HomeShelf(
     val title: String,
     val tracks: List<TrackItem>,
     val cards: List<CardItem>,
+)
+
+data class MoodItem(
+    val title: String,
+    val params: String,
+    val color: Long,
 )
 
 data class LyricLine(
@@ -80,8 +105,15 @@ data class LyricsState(
 
 enum class BottomTab(val label: String) {
     Home("Home"),
-    Search("Search"),
+    Explore("Explore"),
     Library("Library"),
+}
+
+enum class PlayerOverlay {
+    None,
+    Full,
+    Lyrics,
+    Queue,
 }
 
 class MainActivity : ComponentActivity() {
@@ -117,7 +149,9 @@ private fun ArkApp(initialSignedIn: Boolean) {
     val scope = rememberCoroutineScope()
 
     var signedIn by remember { mutableStateOf(initialSignedIn) }
-    var showLogin by remember { mutableStateOf(false) }
+    var showLoginWebView by remember { mutableStateOf(false) }
+    var showSearch by remember { mutableStateOf(false) }
+    var showSettings by remember { mutableStateOf(false) }
     var activeTab by remember { mutableStateOf(BottomTab.Home) }
     var openCollectionTitle by remember { mutableStateOf<String?>(null) }
     var collectionTracks by remember { mutableStateOf<List<TrackItem>>(emptyList()) }
@@ -132,12 +166,11 @@ private fun ArkApp(initialSignedIn: Boolean) {
     var durationMs by remember { mutableLongStateOf(0L) }
     var shuffleEnabled by remember { mutableStateOf(false) }
     var repeatMode by remember { mutableIntStateOf(Player.REPEAT_MODE_OFF) }
-    var showFullPlayer by remember { mutableStateOf(false) }
+    var overlay by remember { mutableStateOf(PlayerOverlay.None) }
     var localStatus by remember { mutableStateOf<String?>(null) }
     val statusText = playbackState.statusText ?: localStatus
     var lyricsState by remember { mutableStateOf(LyricsState()) }
 
-    // Connect UI to ArkPlaybackService via MediaController
     DisposableEffect(context) {
         val token = SessionToken(context, ComponentName(context, ArkPlaybackService::class.java))
         val future = MediaController.Builder(context, token).buildAsync()
@@ -156,11 +189,11 @@ private fun ArkApp(initialSignedIn: Boolean) {
         }
     }
 
-    fun playAt(list: List<TrackItem>, idx: Int) {
+    fun playAt(list: List<TrackItem>, idx: Int, sourceTitle: String) {
         if (idx !in list.indices) return
         val c = controller
         if (c == null) {
-            localStatus = "Playback service not connected yet"
+            localStatus = "Playback service connecting..."
             return
         }
         localStatus = null
@@ -179,11 +212,11 @@ private fun ArkApp(initialSignedIn: Boolean) {
         val args = Bundle().apply {
             putString(ArkPlaybackService.ARG_TRACKS_JSON, arr.toString())
             putInt(ArkPlaybackService.ARG_INDEX, idx)
+            putString(ArkPlaybackService.ARG_SOURCE_TITLE, sourceTitle)
         }
         c.sendCustomCommand(SessionCommand(ArkPlaybackService.CMD_SET_QUEUE, Bundle.EMPTY), args)
     }
 
-    // Fetch synced lyrics whenever the active track changes (including auto-advance & lock-screen skips)
     LaunchedEffect(currentTrack?.id) {
         val track = currentTrack
         if (track == null) {
@@ -211,7 +244,6 @@ private fun ArkApp(initialSignedIn: Boolean) {
         }.getOrElse { LyricsState(loading = false) }
     }
 
-    // Listen to MediaController state changes
     DisposableEffect(controller) {
         val c = controller ?: return@DisposableEffect onDispose {}
         val listener = object : Player.Listener {
@@ -231,7 +263,6 @@ private fun ArkApp(initialSignedIn: Boolean) {
         onDispose { c.removeListener(listener) }
     }
 
-    // Poll progress smoothly while playing
     LaunchedEffect(controller, isPlaying, queueIndex) {
         while (true) {
             val c = controller
@@ -244,50 +275,124 @@ private fun ArkApp(initialSignedIn: Boolean) {
         }
     }
 
-    if (showLogin) {
+    if (showLoginWebView) {
         LoginScreen(
             onSignedIn = { cookie ->
                 AuthStore.saveCookie(context, cookie)
                 ArkBridge.setCookie(cookie)
                 signedIn = true
-                showLogin = false
+                showLoginWebView = false
             },
-            onCancel = { showLogin = false },
+            onCancel = { showLoginWebView = false },
         )
         return
     }
 
-    if (showFullPlayer && currentTrack != null) {
-        FullPlayerScreen(
-            track = currentTrack,
-            isPlaying = isPlaying,
-            positionMs = positionMs,
-            durationMs = durationMs,
-            shuffleEnabled = shuffleEnabled,
-            repeatMode = repeatMode,
-            lyricsState = lyricsState,
-            onClose = { showFullPlayer = false },
-            onTogglePlay = {
-                val c = controller ?: return@FullPlayerScreen
-                if (c.isPlaying) c.pause() else c.play()
+    if (!signedIn) {
+        WelcomeScreen(onSignInClick = { showLoginWebView = true })
+        return
+    }
+
+    if (showSettings) {
+        SettingsScreen(
+            onBack = { showSettings = false },
+            onSignOut = {
+                controller?.sendCustomCommand(SessionCommand(ArkPlaybackService.CMD_CLEAR_QUEUE, Bundle.EMPTY), Bundle.EMPTY)
+                AuthStore.clear(context)
+                ArkBridge.setCookie("")
+                signedIn = false
+                showSettings = false
+                overlay = PlayerOverlay.None
             },
-            onPrevious = { controller?.seekToPrevious() },
-            onNext = { controller?.seekToNext() },
-            onSeek = { controller?.seekTo(it) },
-            onToggleShuffle = {
-                val next = !shuffleEnabled
-                shuffleEnabled = next
-                controller?.setShuffleModeEnabled(next)
-            },
-            onCycleRepeat = {
-                val next = when (repeatMode) {
-                    Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
-                    Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
-                    else -> Player.REPEAT_MODE_OFF
-                }
-                repeatMode = next
-                controller?.setRepeatMode(next)
-            },
+        )
+        return
+    }
+
+    if (currentTrack != null && overlay != PlayerOverlay.None) {
+        when (overlay) {
+            PlayerOverlay.Full -> {
+                FullPlayerScreen(
+                    track = currentTrack,
+                    sourceTitle = playbackState.sourceTitle,
+                    isPlaying = isPlaying,
+                    positionMs = positionMs,
+                    durationMs = durationMs,
+                    shuffleEnabled = shuffleEnabled,
+                    repeatMode = repeatMode,
+                    onClose = { overlay = PlayerOverlay.None },
+                    onOpenQueue = { overlay = PlayerOverlay.Queue },
+                    onOpenLyrics = { overlay = PlayerOverlay.Lyrics },
+                    onTogglePlay = {
+                        val c = controller ?: return@FullPlayerScreen
+                        if (c.isPlaying) c.pause() else c.play()
+                    },
+                    onPrevious = { controller?.seekToPrevious() },
+                    onNext = { controller?.seekToNext() },
+                    onSeek = { controller?.seekTo(it) },
+                    onToggleShuffle = {
+                        val next = !shuffleEnabled
+                        shuffleEnabled = next
+                        controller?.setShuffleModeEnabled(next)
+                    },
+                    onCycleRepeat = {
+                        val next = when (repeatMode) {
+                            Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
+                            Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
+                            else -> Player.REPEAT_MODE_OFF
+                        }
+                        repeatMode = next
+                        controller?.setRepeatMode(next)
+                    },
+                )
+                return
+            }
+            PlayerOverlay.Lyrics -> {
+                LyricsScreen(
+                    track = currentTrack,
+                    lyricsState = lyricsState,
+                    isPlaying = isPlaying,
+                    positionMs = positionMs,
+                    durationMs = durationMs,
+                    onBack = { overlay = PlayerOverlay.Full },
+                    onSeek = { controller?.seekTo(it) },
+                    onTogglePlay = {
+                        val c = controller ?: return@LyricsScreen
+                        if (c.isPlaying) c.pause() else c.play()
+                    },
+                    onPrevious = { controller?.seekToPrevious() },
+                    onNext = { controller?.seekToNext() },
+                )
+                return
+            }
+            PlayerOverlay.Queue -> {
+                QueueScreen(
+                    queue = queue,
+                    queueIndex = queueIndex,
+                    onBack = { overlay = PlayerOverlay.Full },
+                    onClear = {
+                        controller?.sendCustomCommand(SessionCommand(ArkPlaybackService.CMD_CLEAR_QUEUE, Bundle.EMPTY), Bundle.EMPTY)
+                        overlay = PlayerOverlay.None
+                    },
+                    onShuffle = {
+                        val next = !shuffleEnabled
+                        shuffleEnabled = next
+                        controller?.setShuffleModeEnabled(next)
+                    },
+                    onSelectIndex = { idx ->
+                        val args = Bundle().apply { putInt(ArkPlaybackService.ARG_INDEX, idx) }
+                        controller?.sendCustomCommand(SessionCommand(ArkPlaybackService.CMD_JUMP_TO, Bundle.EMPTY), args)
+                    },
+                )
+                return
+            }
+            PlayerOverlay.None -> {}
+        }
+    }
+
+    if (showSearch) {
+        SearchScreen(
+            onBack = { showSearch = false },
+            onPlayTrack = { list, idx -> playAt(list, idx, "Search") },
         )
         return
     }
@@ -298,7 +403,8 @@ private fun ArkApp(initialSignedIn: Boolean) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                    .statusBarsPadding()
+                    .padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 6.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -306,57 +412,56 @@ private fun ArkApp(initialSignedIn: Boolean) {
                     Image(
                         painter = painterResource(R.drawable.ark_logo),
                         contentDescription = "Ark logo",
-                        modifier = Modifier.size(30.dp),
+                        modifier = Modifier.size(28.dp),
                     )
                     Text("Ark", style = MaterialTheme.typography.headlineSmall)
                 }
-                if (signedIn) {
-                    OutlinedButton(onClick = {
-                        AuthStore.clear(context)
-                        ArkBridge.setCookie("")
-                        signedIn = false
-                    }) {
-                        Text("Sign out", color = ArkText)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = { showSearch = true }, modifier = Modifier.size(48.dp)) {
+                        Icon(Icons.Rounded.Search, contentDescription = "Search", tint = ArkText)
                     }
-                } else {
-                    Button(
-                        onClick = { showLogin = true },
-                        colors = ButtonDefaults.buttonColors(containerColor = ArkAccent, contentColor = ArkText),
-                    ) {
-                        Text("Sign in")
+                    IconButton(onClick = { showSettings = true }, modifier = Modifier.size(48.dp)) {
+                        Icon(Icons.Rounded.Settings, contentDescription = "Settings", tint = ArkText)
                     }
                 }
             }
         },
         bottomBar = {
-            Column(modifier = Modifier.background(ArkSurface)) {
+            Column(
+                modifier = Modifier
+                    .background(ArkSurfaceLow)
+                    .navigationBarsPadding(),
+            ) {
                 statusText?.let { msg ->
                     Text(
                         text = msg,
                         style = MaterialTheme.typography.bodySmall,
-                        color = ArkAccent,
+                        color = ArkPrimary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
                     )
                 }
                 if (currentTrack != null) {
                     MiniPlayerBar(
                         track = currentTrack,
                         isPlaying = isPlaying,
+                        positionMs = positionMs,
+                        durationMs = durationMs,
                         onTogglePlay = {
                             val c = controller ?: return@MiniPlayerBar
                             if (c.isPlaying) c.pause() else c.play()
                         },
+                        onPrevious = { controller?.seekToPrevious() },
                         onNext = { controller?.seekToNext() },
-                        onOpenFull = { showFullPlayer = true },
+                        onOpenFull = { overlay = PlayerOverlay.Full },
                     )
                 }
-                NavigationBar(containerColor = ArkSurface) {
+                NavigationBar(containerColor = ArkSurfaceLow) {
                     BottomTab.entries.forEach { tab ->
                         val icon = when (tab) {
                             BottomTab.Home -> Icons.Rounded.Home
-                            BottomTab.Search -> Icons.Rounded.Search
+                            BottomTab.Explore -> Icons.Rounded.Explore
                             BottomTab.Library -> Icons.Rounded.LibraryMusic
                         }
                         NavigationBarItem(
@@ -366,13 +471,13 @@ private fun ArkApp(initialSignedIn: Boolean) {
                                 activeTab = tab
                             },
                             icon = { Icon(icon, contentDescription = tab.label) },
-                            label = { Text(tab.label) },
+                            label = { Text(tab.label, style = MaterialTheme.typography.labelMedium) },
                             colors = NavigationBarItemDefaults.colors(
-                                selectedIconColor = ArkAccent,
+                                selectedIconColor = ArkPrimary,
                                 selectedTextColor = ArkText,
                                 unselectedIconColor = ArkTextDim,
                                 unselectedTextColor = ArkTextDim,
-                                indicatorColor = ArkCard,
+                                indicatorColor = ArkSurfaceHigh,
                             ),
                         )
                     }
@@ -390,13 +495,12 @@ private fun ArkApp(initialSignedIn: Boolean) {
                     title = openCollectionTitle!!,
                     tracks = collectionTracks,
                     onBack = { openCollectionTitle = null },
-                    onPlayTrack = { idx -> playAt(collectionTracks, idx) },
+                    onPlayTrack = { idx -> playAt(collectionTracks, idx, openCollectionTitle!!) },
                 )
             } else {
                 when (activeTab) {
                     BottomTab.Home -> HomeTab(
-                        signedIn = signedIn,
-                        onPlayTrack = { list, idx -> playAt(list, idx) },
+                        onPlayTrack = { list, idx, src -> playAt(list, idx, src) },
                         onOpenCard = { card ->
                             scope.launch {
                                 localStatus = "Opening ${card.title}..."
@@ -414,10 +518,49 @@ private fun ArkApp(initialSignedIn: Boolean) {
                             }
                         },
                     )
-                    BottomTab.Search -> SearchTab(onPlayTrack = { list, idx -> playAt(list, idx) })
+                    BottomTab.Explore -> ExploreTab(
+                        onPlayTrack = { list, idx, src -> playAt(list, idx, src) },
+                        onOpenCard = { card ->
+                            scope.launch {
+                                localStatus = "Opening ${card.title}..."
+                                val json = withContext(Dispatchers.IO) { ArkBridge.openCollection(card.id, card.isAlbum) }
+                                runCatching {
+                                    val obj = JSONObject(json)
+                                    if (obj.has("error")) {
+                                        localStatus = obj.getString("error")
+                                    } else {
+                                        collectionTracks = parseTracks(obj.getJSONArray("tracks"))
+                                        openCollectionTitle = obj.optString("title", card.title)
+                                        localStatus = null
+                                    }
+                                }.onFailure { localStatus = it.message }
+                            }
+                        },
+                        onOpenMood = { mood ->
+                            scope.launch {
+                                localStatus = "Loading ${mood.title}..."
+                                val json = withContext(Dispatchers.IO) { ArkBridge.moodPage(mood.params) }
+                                runCatching {
+                                    val arr = JSONArray(json)
+                                    val firstShelf = (0 until arr.length()).firstNotNullOfOrNull { i ->
+                                        val s = arr.getJSONObject(i)
+                                        val cards = parseCards(s.optJSONArray("cards") ?: JSONArray())
+                                        cards.firstOrNull()
+                                    }
+                                    if (firstShelf != null) {
+                                        val colJson = withContext(Dispatchers.IO) { ArkBridge.openCollection(firstShelf.id, firstShelf.isAlbum) }
+                                        val obj = JSONObject(colJson)
+                                        collectionTracks = parseTracks(obj.getJSONArray("tracks"))
+                                        openCollectionTitle = mood.title
+                                        localStatus = null
+                                    } else {
+                                        localStatus = "No playlists found for ${mood.title}"
+                                    }
+                                }.onFailure { localStatus = it.message }
+                            }
+                        },
+                    )
                     BottomTab.Library -> LibraryTab(
-                        signedIn = signedIn,
-                        onSignInClick = { showLogin = true },
                         onOpenCard = { card ->
                             scope.launch {
                                 localStatus = "Opening ${card.title}..."
@@ -442,30 +585,206 @@ private fun ArkApp(initialSignedIn: Boolean) {
 }
 
 @Composable
+private fun WelcomeScreen(onSignInClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(
+                Brush.verticalGradient(
+                    colors = listOf(Color(0xFF2B1E52), ArkBg, ArkBg),
+                ),
+            )
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .padding(horizontal = 24.dp, vertical = 32.dp),
+    ) {
+        Column(
+            modifier = Modifier.align(Alignment.Center),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Surface(
+                color = ArkSurfaceHigh,
+                shape = RoundedCornerShape(22.dp),
+                modifier = Modifier.size(92.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Image(
+                        painter = painterResource(R.drawable.ark_logo),
+                        contentDescription = "Ark logo",
+                        modifier = Modifier.size(56.dp),
+                    )
+                }
+            }
+            Spacer(Modifier.height(20.dp))
+            Text("Ark", style = MaterialTheme.typography.headlineLarge)
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = "Your music, shifting its atmosphere with every cover.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = ArkTextDim,
+                textAlign = TextAlign.Center,
+            )
+        }
+
+        Button(
+            onClick = onSignInClick,
+            colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color(0xFF14121A)),
+            shape = RoundedCornerShape(999.dp),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .height(54.dp),
+        ) {
+            Icon(Icons.Rounded.AccountCircle, contentDescription = null, modifier = Modifier.size(20.dp))
+            Spacer(Modifier.width(10.dp))
+            Text("Sign in with Google", style = MaterialTheme.typography.labelLarge, color = Color(0xFF14121A))
+        }
+    }
+}
+
+@Composable
 private fun HomeTab(
-    signedIn: Boolean,
-    onPlayTrack: (List<TrackItem>, Int) -> Unit,
+    onPlayTrack: (List<TrackItem>, Int, String) -> Unit,
     onOpenCard: (CardItem) -> Unit,
 ) {
+    var chips by remember { mutableStateOf<List<ChipItem>>(emptyList()) }
     var shelves by remember { mutableStateOf<List<HomeShelf>>(emptyList()) }
+    var selectedParams by remember { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(signedIn) {
+    LaunchedEffect(selectedParams) {
         loading = true
         error = null
-        val json = withContext(Dispatchers.IO) { ArkBridge.homeFeed() }
+        val json = withContext(Dispatchers.IO) { ArkBridge.homeFeed(selectedParams ?: "") }
         runCatching {
-            if (json.trimStart().startsWith("{")) {
-                error = JSONObject(json).optString("error", json)
+            val obj = JSONObject(json)
+            if (obj.has("error")) {
+                error = obj.getString("error")
             } else {
-                val arr = JSONArray(json)
-                shelves = (0 until arr.length()).map { i ->
-                    val o = arr.getJSONObject(i)
-                    HomeShelf(
-                        title = o.optString("title", ""),
-                        tracks = parseTracks(o.optJSONArray("tracks") ?: JSONArray()),
-                        cards = parseCards(o.optJSONArray("cards") ?: JSONArray()),
+                val chipArr = obj.optJSONArray("chips") ?: JSONArray()
+                chips = (0 until chipArr.length()).map { i ->
+                    val c = chipArr.getJSONObject(i)
+                    ChipItem(
+                        title = c.optString("title", ""),
+                        params = if (c.isNull("params")) null else c.optString("params"),
+                        selected = c.optBoolean("selected", false),
+                    )
+                }
+                val shArr = obj.optJSONArray("shelves") ?: JSONArray()
+                shelves = parseShelves(shArr)
+            }
+        }.onFailure { error = it.message }
+        loading = false
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        if (chips.isNotEmpty()) {
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                items(chips) { chip ->
+                    val selected = chip.selected || (selectedParams != null && chip.params == selectedParams)
+                    Surface(
+                        color = if (selected) ArkPrimary else ArkSurfaceHigh,
+                        shape = RoundedCornerShape(999.dp),
+                        modifier = Modifier
+                            .heightIn(min = 40.dp)
+                            .clickable {
+                                selectedParams = if (selected) null else chip.params
+                            },
+                    ) {
+                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+                            Text(
+                                text = chip.title,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = if (selected) ArkOnPrimary else ArkText,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        when {
+            loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = ArkPrimary) }
+            error != null -> Box(Modifier.fillMaxSize().padding(16.dp), contentAlignment = Alignment.Center) { Text(error!!, color = ArkTextDim) }
+            else -> LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(16.dp),
+                verticalArrangement = Arrangement.spacedBy(24.dp),
+            ) {
+                items(shelves) { shelf ->
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(shelf.title, style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+                            if (shelf.tracks.isNotEmpty()) {
+                                Surface(
+                                    color = ArkSurfaceHigh,
+                                    shape = RoundedCornerShape(999.dp),
+                                    modifier = Modifier
+                                        .heightIn(min = 38.dp)
+                                        .clickable { onPlayTrack(shelf.tracks, 0, shelf.title) },
+                                ) {
+                                    Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
+                                        Text("Play all", style = MaterialTheme.typography.labelLarge)
+                                    }
+                                }
+                            }
+                        }
+                        if (shelf.tracks.isNotEmpty()) {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                shelf.tracks.take(5).forEachIndexed { idx, track ->
+                                    TrackRow(track = track, onClick = { onPlayTrack(shelf.tracks, idx, shelf.title) })
+                                }
+                            }
+                        }
+                        if (shelf.cards.isNotEmpty()) {
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                items(shelf.cards) { card -> CardTile(card = card, onClick = { onOpenCard(card) }) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ExploreTab(
+    onPlayTrack: (List<TrackItem>, Int, String) -> Unit,
+    onOpenCard: (CardItem) -> Unit,
+    onOpenMood: (MoodItem) -> Unit,
+) {
+    var topTracks by remember { mutableStateOf<List<TrackItem>>(emptyList()) }
+    var playlists by remember { mutableStateOf<List<CardItem>>(emptyList()) }
+    var moods by remember { mutableStateOf<List<MoodItem>>(emptyList()) }
+    var loading by remember { mutableStateOf(true) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(Unit) {
+        loading = true
+        val json = withContext(Dispatchers.IO) { ArkBridge.explore() }
+        runCatching {
+            val obj = JSONObject(json)
+            if (obj.has("error")) {
+                error = obj.getString("error")
+            } else {
+                topTracks = parseTracks(obj.optJSONArray("top_tracks") ?: JSONArray())
+                playlists = parseCards(obj.optJSONArray("playlists") ?: JSONArray())
+                val mArr = obj.optJSONArray("moods") ?: JSONArray()
+                moods = (0 until mArr.length()).map { i ->
+                    val m = mArr.getJSONObject(i)
+                    MoodItem(
+                        title = m.optString("title", ""),
+                        params = m.optString("params", ""),
+                        color = m.optLong("color", 0xFF6E56CF),
                     )
                 }
             }
@@ -474,26 +793,87 @@ private fun HomeTab(
     }
 
     when {
-        loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = ArkAccent) }
+        loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = ArkPrimary) }
         error != null -> Box(Modifier.fillMaxSize().padding(16.dp), contentAlignment = Alignment.Center) { Text(error!!, color = ArkTextDim) }
         else -> LazyColumn(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(20.dp),
+            verticalArrangement = Arrangement.spacedBy(24.dp),
         ) {
-            items(shelves) { shelf ->
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(shelf.title, style = MaterialTheme.typography.titleMedium)
-                    if (shelf.tracks.isNotEmpty()) {
-                        shelf.tracks.take(8).forEachIndexed { idx, track ->
-                            TrackRow(track = track, onClick = { onPlayTrack(shelf.tracks, idx) })
+            if (topTracks.isNotEmpty()) {
+                item {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("Trending now", style = MaterialTheme.typography.titleLarge)
+                            Surface(
+                                color = ArkSurfaceHigh,
+                                shape = RoundedCornerShape(999.dp),
+                                modifier = Modifier
+                                    .heightIn(min = 38.dp)
+                                    .clickable { onPlayTrack(topTracks, 0, "Trending now") },
+                            ) {
+                                Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
+                                    Text("Play all", style = MaterialTheme.typography.labelLarge)
+                                }
+                            }
+                        }
+                        topTracks.take(5).forEachIndexed { idx, track ->
+                            TrackRow(track = track, rank = idx + 1, onClick = { onPlayTrack(topTracks, idx, "Trending now") })
                         }
                     }
-                    if (shelf.cards.isNotEmpty()) {
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            items(shelf.cards) { card ->
-                                CardTile(card = card, onClick = { onOpenCard(card) })
+                }
+            }
+            if (moods.isNotEmpty()) {
+                item {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text("Moods & genres", style = MaterialTheme.typography.titleLarge)
+                        val chunked = moods.take(8).chunked(2)
+                        chunked.forEach { pair ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                pair.forEach { mood ->
+                                    Surface(
+                                        color = ArkSurfaceHigh,
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 52.dp)
+                                            .clickable { onOpenMood(mood) },
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .width(4.dp)
+                                                    .height(24.dp)
+                                                    .clip(RoundedCornerShape(2.dp))
+                                                    .background(Color(mood.color.toInt() or (0xFF shl 24))),
+                                            )
+                                            Text(mood.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                    }
+                                }
+                                if (pair.size == 1) Spacer(Modifier.weight(1f))
                             }
+                        }
+                    }
+                }
+            }
+            if (playlists.isNotEmpty()) {
+                item {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text("Charts & playlists", style = MaterialTheme.typography.titleLarge)
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            items(playlists) { card -> CardTile(card = card, onClick = { onOpenCard(card) }) }
                         }
                     }
                 }
@@ -503,90 +883,153 @@ private fun HomeTab(
 }
 
 @Composable
-private fun SearchTab(onPlayTrack: (List<TrackItem>, Int) -> Unit) {
+private fun SearchScreen(
+    onBack: () -> Unit,
+    onPlayTrack: (List<TrackItem>, Int) -> Unit,
+) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val prefs = remember { context.getSharedPreferences("ark_search", Context.MODE_PRIVATE) }
+    var recent by remember {
+        mutableStateOf(
+            (prefs.getString("recent", "") ?: "")
+                .split("\n")
+                .filter { it.isNotBlank() },
+        )
+    }
     var query by remember { mutableStateOf("") }
     var tracks by remember { mutableStateOf<List<TrackItem>>(emptyList()) }
     var status by remember { mutableStateOf<String?>(null) }
 
+    fun saveRecent(q: String) {
+        val next = (listOf(q) + recent.filter { !it.equals(q, ignoreCase = true) }).take(8)
+        recent = next
+        prefs.edit().putString("recent", next.joinToString("\n")).apply()
+    }
+
+    fun removeRecent(q: String) {
+        val next = recent.filter { it != q }
+        recent = next
+        prefs.edit().putString("recent", next.joinToString("\n")).apply()
+    }
+
+    fun runSearch(raw: String) {
+        val q = raw.trim()
+        if (q.isEmpty()) return
+        query = q
+        saveRecent(q)
+        status = "Searching..."
+        scope.launch {
+            val res = withContext(Dispatchers.IO) { ArkBridge.searchSongs(q) }
+            runCatching {
+                if (res.trimStart().startsWith("{")) {
+                    status = JSONObject(res).optString("error", res)
+                    tracks = emptyList()
+                } else {
+                    tracks = parseTracks(JSONArray(res))
+                    status = if (tracks.isEmpty()) "No songs found" else null
+                }
+            }.onFailure { status = it.message }
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+            .background(ArkBg)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            OutlinedTextField(
-                value = query,
-                onValueChange = { query = it },
-                modifier = Modifier.weight(1f),
-                singleLine = true,
-                placeholder = { Text("Search songs...") },
-            )
-            Button(
-                colors = ButtonDefaults.buttonColors(containerColor = ArkAccent, contentColor = ArkText),
-                onClick = {
-                    val q = query.trim()
-                    if (q.isNotEmpty()) {
-                        status = "Searching..."
-                        scope.launch {
-                            val res = withContext(Dispatchers.IO) { ArkBridge.searchSongs(q) }
-                            runCatching {
-                                if (res.trimStart().startsWith("{")) {
-                                    status = JSONObject(res).optString("error", res)
-                                    tracks = emptyList()
-                                } else {
-                                    tracks = parseTracks(JSONArray(res))
-                                    status = if (tracks.isEmpty()) "No results" else null
-                                }
-                            }.onFailure { status = it.message }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
+                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = ArkText)
+            }
+            Surface(
+                color = ArkSurfaceHigh,
+                shape = RoundedCornerShape(999.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Rounded.Search, contentDescription = null, tint = ArkTextDim, modifier = Modifier.size(20.dp))
+                    Spacer(Modifier.width(10.dp))
+                    Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                        if (query.isEmpty()) {
+                            Text("Search songs...", style = MaterialTheme.typography.bodyMedium, color = ArkTextDim)
+                        }
+                        BasicTextField(
+                            value = query,
+                            onValueChange = { query = it },
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(color = ArkText),
+                            cursorBrush = SolidColor(ArkPrimary),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                            keyboardActions = KeyboardActions(onSearch = { runSearch(query) }),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    if (query.isNotEmpty()) {
+                        IconButton(onClick = { query = ""; tracks = emptyList(); status = null }, modifier = Modifier.size(40.dp)) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Clear", tint = ArkTextDim, modifier = Modifier.size(18.dp))
                         }
                     }
-                },
-            ) {
-                Text("Search")
+                }
             }
         }
-        status?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(tracks.indices.toList()) { idx ->
-                TrackRow(track = tracks[idx], onClick = { onPlayTrack(tracks, idx) })
+
+        status?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = ArkPrimary) }
+
+        LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (tracks.isEmpty() && recent.isNotEmpty()) {
+                item { Text("Recent searches", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(vertical = 4.dp)) }
+                items(recent) { item ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .clickable { runSearch(item) }
+                            .padding(horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(Icons.Rounded.History, contentDescription = null, tint = ArkTextDim)
+                        Spacer(Modifier.width(12.dp))
+                        Text(item, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                        IconButton(onClick = { removeRecent(item) }, modifier = Modifier.size(48.dp)) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Remove", tint = ArkTextDim, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                }
+            }
+            if (tracks.isNotEmpty()) {
+                item { Text("Results", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(vertical = 4.dp)) }
+                itemsIndexed(tracks) { idx, track ->
+                    TrackRow(track = track, onClick = { onPlayTrack(tracks, idx) })
+                }
             }
         }
     }
 }
 
 @Composable
-private fun LibraryTab(
-    signedIn: Boolean,
-    onSignInClick: () -> Unit,
-    onOpenCard: (CardItem) -> Unit,
-) {
-    if (!signedIn) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(24.dp),
-            verticalArrangement = Arrangement.Center,
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Text("Sign in to view your library", style = MaterialTheme.typography.titleMedium)
-            Spacer(Modifier.height(12.dp))
-            Button(
-                onClick = onSignInClick,
-                colors = ButtonDefaults.buttonColors(containerColor = ArkAccent, contentColor = ArkText),
-            ) {
-                Text("Sign in")
-            }
-        }
-        return
-    }
-
+private fun LibraryTab(onOpenCard: (CardItem) -> Unit) {
+    var filter by remember { mutableStateOf("All") }
     var playlists by remember { mutableStateOf<List<CardItem>>(emptyList()) }
     var albums by remember { mutableStateOf<List<CardItem>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
 
-    LaunchedEffect(signedIn) {
+    LaunchedEffect(Unit) {
         loading = true
         val json = withContext(Dispatchers.IO) { ArkBridge.library() }
         runCatching {
@@ -597,27 +1040,48 @@ private fun LibraryTab(
         loading = false
     }
 
-    if (loading) {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = ArkAccent) }
-    } else {
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(18.dp),
+    Column(modifier = Modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            if (playlists.isNotEmpty()) {
-                item { Text("Playlists", style = MaterialTheme.typography.titleMedium) }
-                item {
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        items(playlists) { card -> CardTile(card = card, onClick = { onOpenCard(card) }) }
+            listOf("All", "Playlists", "Albums").forEach { label ->
+                val selected = filter == label
+                Surface(
+                    color = if (selected) ArkPrimary else ArkSurfaceHigh,
+                    shape = RoundedCornerShape(999.dp),
+                    modifier = Modifier
+                        .heightIn(min = 40.dp)
+                        .clickable { filter = label },
+                ) {
+                    Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+                        Text(label, style = MaterialTheme.typography.labelLarge, color = if (selected) ArkOnPrimary else ArkText)
                     }
                 }
             }
-            if (albums.isNotEmpty()) {
-                item { Text("Albums", style = MaterialTheme.typography.titleMedium) }
-                item {
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        items(albums) { card -> CardTile(card = card, onClick = { onOpenCard(card) }) }
+        }
+
+        if (loading) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = ArkPrimary) }
+        } else {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                if ((filter == "All" || filter == "Playlists") && playlists.isNotEmpty()) {
+                    item { Text("Playlists", style = MaterialTheme.typography.titleLarge) }
+                    items(playlists) { card ->
+                        CollectionRow(card = card, onClick = { onOpenCard(card) })
+                    }
+                }
+                if ((filter == "All" || filter == "Albums") && albums.isNotEmpty()) {
+                    item {
+                        Spacer(Modifier.height(6.dp))
+                        Text("Albums", style = MaterialTheme.typography.titleLarge)
+                    }
+                    items(albums) { card ->
+                        CollectionRow(card = card, onClick = { onOpenCard(card) })
                     }
                 }
             }
@@ -635,34 +1099,63 @@ private fun CollectionScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(16.dp),
+            .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            IconButton(onClick = onBack) {
-                Icon(Icons.Rounded.ArrowBack, contentDescription = "Back", tint = ArkText)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = ArkText)
+                }
+                Text(title, style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            Text(title, style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (tracks.isNotEmpty()) {
+                Surface(
+                    color = ArkPrimary,
+                    shape = RoundedCornerShape(999.dp),
+                    modifier = Modifier
+                        .heightIn(min = 40.dp)
+                        .clickable { onPlayTrack(0) },
+                ) {
+                    Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                        Text("Play all", style = MaterialTheme.typography.labelLarge, color = ArkOnPrimary)
+                    }
+                }
+            }
         }
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(tracks.indices.toList()) { idx ->
-                TrackRow(track = tracks[idx], onClick = { onPlayTrack(idx) })
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            itemsIndexed(tracks) { idx, track ->
+                TrackRow(track = track, onClick = { onPlayTrack(idx) })
             }
         }
     }
 }
 
 @Composable
-private fun TrackRow(track: TrackItem, onClick: () -> Unit) {
+private fun TrackRow(track: TrackItem, rank: Int? = null, onClick: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
+            .heightIn(min = 56.dp)
+            .clip(RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
-            .padding(vertical = 6.dp, horizontal = 4.dp),
+            .padding(horizontal = 8.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        if (rank != null) {
+            Text(
+                text = rank.toString(),
+                style = MaterialTheme.typography.labelLarge,
+                color = ArkTextDim,
+                modifier = Modifier.width(18.dp),
+                textAlign = TextAlign.Center,
+            )
+        }
         AsyncImage(
             model = track.thumbnailUrl,
             contentDescription = track.title,
@@ -670,10 +1163,10 @@ private fun TrackRow(track: TrackItem, onClick: () -> Unit) {
             modifier = Modifier
                 .size(48.dp)
                 .clip(RoundedCornerShape(8.dp))
-                .background(ArkCard),
+                .background(ArkSurfaceHigh),
         )
         Column(modifier = Modifier.weight(1f)) {
-            Text(track.title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(track.title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             val meta = listOfNotNull(
                 track.artist.takeIf { it.isNotBlank() },
                 track.durationSecs?.let { "%d:%02d".format(it / 60, it % 60) },
@@ -684,10 +1177,41 @@ private fun TrackRow(track: TrackItem, onClick: () -> Unit) {
 }
 
 @Composable
+private fun CollectionRow(card: CardItem, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 60.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        AsyncImage(
+            model = card.thumbnailUrl,
+            contentDescription = card.title,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier
+                .size(52.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(ArkSurfaceHigh),
+        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(card.title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (card.subtitle.isNotBlank()) {
+                Text(card.subtitle, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = ArkTextDim)
+    }
+}
+
+@Composable
 private fun CardTile(card: CardItem, onClick: () -> Unit) {
     Column(
         modifier = Modifier
-            .width(136.dp)
+            .width(140.dp)
             .clickable(onClick = onClick),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
@@ -696,15 +1220,24 @@ private fun CardTile(card: CardItem, onClick: () -> Unit) {
             contentDescription = card.title,
             contentScale = ContentScale.Crop,
             modifier = Modifier
-                .size(136.dp)
+                .size(140.dp)
                 .clip(RoundedCornerShape(12.dp))
-                .background(ArkCard),
+                .background(ArkSurfaceHigh),
         )
-        Text(card.title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(card.title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
         if (card.subtitle.isNotBlank()) {
             Text(card.subtitle, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
+}
+
+private fun parseShelves(arr: JSONArray): List<HomeShelf> = (0 until arr.length()).map { i ->
+    val o = arr.getJSONObject(i)
+    HomeShelf(
+        title = o.optString("title", ""),
+        tracks = parseTracks(o.optJSONArray("tracks") ?: JSONArray()),
+        cards = parseCards(o.optJSONArray("cards") ?: JSONArray()),
+    )
 }
 
 private fun parseTracks(arr: JSONArray): List<TrackItem> = (0 until arr.length()).map { i ->
