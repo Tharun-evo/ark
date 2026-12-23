@@ -1,7 +1,7 @@
-//! Minimal Android FFI bridge for Ark (proof: search + signed-in/anonymous playback).
+//! Android FFI bridge for Ark.
 //! Reuses `src/innertube.rs`, `src/ytm.rs`, `src/ytmapi.rs`, `src/webmusic.rs`,
-//! `src/jsc.rs`, and `src/locale.rs` directly via `#[path]` without copying or
-//! modifying any Windows app file.
+//! `src/jsc.rs`, `src/lyrics.rs`, `src/lyrics_cache.rs`, and `src/locale.rs`
+//! directly via `#[path]` without copying or modifying any Windows app file.
 
 #![allow(dead_code, unused_imports, unused_variables)]
 
@@ -27,7 +27,7 @@ pub fn unix_secs() -> u64 {
 }
 
 mod shims;
-pub use shims::{backend, hls, i18n, link, localzone, model, proxy, vault};
+pub use shims::{backend, cache, hls, i18n, link, localzone, model, proxy, turnstile, vault};
 
 #[path = "../../../src/locale.rs"]
 pub mod locale;
@@ -47,6 +47,12 @@ pub mod ytmapi;
 #[path = "../../../src/ytm.rs"]
 pub mod ytm;
 
+#[path = "../../../src/lyrics_cache.rs"]
+pub mod lyrics_cache;
+
+#[path = "../../../src/lyrics.rs"]
+pub mod lyrics;
+
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 
@@ -62,6 +68,37 @@ pub struct TrackSummary {
 }
 
 #[derive(Serialize)]
+pub struct CardSummary {
+    pub id: String,
+    pub is_album: bool,
+    pub title: String,
+    pub subtitle: String,
+    pub thumbnail_url: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct HomeShelfSummary {
+    pub title: String,
+    pub tracks: Vec<TrackSummary>,
+    pub cards: Vec<CardSummary>,
+}
+
+#[derive(Serialize)]
+pub struct LibrarySummary {
+    pub playlists: Vec<CardSummary>,
+    pub albums: Vec<CardSummary>,
+}
+
+#[derive(Serialize)]
+pub struct CollectionSummary {
+    pub id: String,
+    pub title: String,
+    pub subtitle: String,
+    pub thumbnail_url: Option<String>,
+    pub tracks: Vec<TrackSummary>,
+}
+
+#[derive(Serialize)]
 pub struct ResolvedStream {
     pub url: String,
     pub user_agent: String,
@@ -71,10 +108,25 @@ pub struct ResolvedStream {
     pub itag: u32,
 }
 
+#[derive(Serialize)]
+pub struct LyricLineOut {
+    pub start_ms: i32,
+    pub dur_ms: i32,
+    pub text: String,
+    pub instrumental: bool,
+}
+
+#[derive(Serialize)]
+pub struct LyricsOut {
+    pub synced: bool,
+    pub lines: Vec<LyricLineOut>,
+}
+
 struct BridgeState {
     data_dir: PathBuf,
     api: ytmapi::Api,
     solver: jsc::Solver,
+    lyrics: lyrics::Client,
     session: Mutex<Option<webmusic::Session>>,
 }
 
@@ -108,9 +160,38 @@ fn state() -> &'static BridgeState {
         BridgeState {
             api: ytmapi::Api::new(&data_dir),
             solver: jsc::Solver::new(&data_dir),
+            lyrics: lyrics::Client::new(proxy::http(), &data_dir),
             data_dir,
             session: Mutex::new(None),
         }
+    })
+}
+
+fn track_summary(t: model::Track) -> TrackSummary {
+    let thumbnail_url = model::pick(&t.thumbs, 300).map(str::to_owned);
+    let artist = t.artist_line();
+    TrackSummary {
+        id: t.id,
+        artist,
+        title: t.title,
+        duration_secs: t.duration,
+        thumbnail_url,
+    }
+}
+
+fn card_summary(c: model::Card) -> Option<CardSummary> {
+    let (id, is_album) = match c.target {
+        model::Target::Album(id) => (id, true),
+        model::Target::Playlist(id) => (id, false),
+        _ => return None,
+    };
+    let thumbnail_url = model::pick(&c.thumbs, 300).map(str::to_owned);
+    Some(CardSummary {
+        id,
+        is_album,
+        title: c.title,
+        subtitle: c.subtitle,
+        thumbnail_url,
     })
 }
 
@@ -125,8 +206,7 @@ pub fn set_cookie(cookie: &str) {
         return;
     }
     let session = webmusic::Session::new(trimmed.to_owned(), 0, None);
-    let has_auth = session.has_auth_cookie();
-    if has_auth {
+    if session.has_auth_cookie() {
         st.api.sign_in(session.clone());
         *st.session.lock().unwrap() = Some(session);
     } else {
@@ -139,20 +219,128 @@ pub fn search_songs_json(query: &str) -> anyhow::Result<String> {
     let st = state();
     let auth = st.session.lock().unwrap().is_some();
     let tracks = runtime().block_on(ytm::search_songs(&st.api, query, auth))?;
-    let out: Vec<TrackSummary> = tracks
+    let out: Vec<TrackSummary> = tracks.into_iter().map(track_summary).collect();
+    Ok(serde_json::to_string(&out)?)
+}
+
+pub fn home_feed_json() -> anyhow::Result<String> {
+    let st = state();
+    let auth = st.session.lock().unwrap().is_some();
+    let page = runtime().block_on(ytm::home(&st.api, None, auth, false))?;
+    let shelves: Vec<HomeShelfSummary> = page
+        .shelves
         .into_iter()
-        .map(|t| {
-            let thumbnail_url = model::pick(&t.thumbs, 226).map(str::to_owned);
-            let artist = t.artist_line();
-            TrackSummary {
-                id: t.id,
-                artist,
-                title: t.title,
-                duration_secs: t.duration,
-                thumbnail_url,
+        .filter_map(|s| {
+            let (tracks, cards) = match s.kind {
+                model::ShelfKind::Songs { tracks, .. } => (tracks.into_iter().map(track_summary).collect(), Vec::new()),
+                model::ShelfKind::Cards(cs) => {
+                    let mut tracks = Vec::new();
+                    let mut cards = Vec::new();
+                    for c in cs {
+                        match c.target {
+                            model::Target::Song(t) => tracks.push(track_summary(t)),
+                            _ => {
+                                if let Some(csum) = card_summary(c) {
+                                    cards.push(csum);
+                                }
+                            }
+                        }
+                    }
+                    (tracks, cards)
+                }
+            };
+            if tracks.is_empty() && cards.is_empty() {
+                None
+            } else {
+                Some(HomeShelfSummary { title: s.title, tracks, cards })
             }
         })
         .collect();
+    Ok(serde_json::to_string(&shelves)?)
+}
+
+pub fn library_json() -> anyhow::Result<String> {
+    let st = state();
+    if st.session.lock().unwrap().is_none() {
+        return Ok(serde_json::to_string(&LibrarySummary {
+            playlists: Vec::new(),
+            albums: Vec::new(),
+        })?);
+    }
+    let (playlists, albums) = runtime().block_on(async {
+        let (p, a) = tokio::join!(ytm::saved_playlists(&st.api), ytm::saved_albums(&st.api));
+        (p.unwrap_or_default(), a.unwrap_or_default())
+    });
+    Ok(serde_json::to_string(&LibrarySummary {
+        playlists: playlists.into_iter().filter_map(card_summary).collect(),
+        albums: albums.into_iter().filter_map(card_summary).collect(),
+    })?)
+}
+
+pub fn open_collection_json(id: &str, is_album: bool) -> anyhow::Result<String> {
+    let st = state();
+    let auth = st.session.lock().unwrap().is_some();
+    let col = runtime().block_on(async {
+        if is_album {
+            ytm::album(&st.api, id).await
+        } else {
+            ytm::playlist(&st.api, id, auth, Some(100)).await
+        }
+    })?;
+    Ok(serde_json::to_string(&CollectionSummary {
+        id: col.id,
+        title: col.title,
+        subtitle: col.subtitle,
+        thumbnail_url: model::pick(&col.thumbs, 400).map(str::to_owned),
+        tracks: col.tracks.into_iter().map(track_summary).collect(),
+    })?)
+}
+
+pub fn fetch_lyrics_json(video_id: &str, title: &str, artist: &str, duration_secs: Option<u32>) -> anyhow::Result<String> {
+    let st = state();
+    let tmp_track = model::Track {
+        id: video_id.to_owned(),
+        title: title.to_owned(),
+        artists: if artist.is_empty() {
+            Vec::new()
+        } else {
+            vec![model::Link { name: artist.to_owned(), id: None }]
+        },
+        duration: duration_secs,
+        ..Default::default()
+    };
+    let (bare_song, main_artist) = ytm::lyrics_names(&tmp_track);
+    let q = lyrics::Query {
+        video_id,
+        song: title,
+        artist,
+        album: None,
+        duration: duration_secs,
+        bare_song: &bare_song,
+        main_artist: &main_artist,
+    };
+    let set = runtime().block_on(st.lyrics.fetch(&q, async { Ok(None) }))?;
+    let chosen = set
+        .sources
+        .iter()
+        .find(|l| lyrics::usable(l) && l.sync != lyrics::Sync::None)
+        .or_else(|| set.sources.iter().find(|l| lyrics::usable(l)));
+    let out = match chosen {
+        Some(l) => LyricsOut {
+            synced: l.sync != lyrics::Sync::None,
+            lines: l
+                .lines
+                .iter()
+                .map(|ln| LyricLineOut {
+                    start_ms: ln.start,
+                    dur_ms: ln.dur,
+                    text: lyrics::line_words(ln),
+                    instrumental: ln.instrumental,
+                })
+                .collect(),
+        },
+        None => LyricsOut { synced: false, lines: Vec::new() },
+    };
     Ok(serde_json::to_string(&out)?)
 }
 
@@ -170,7 +358,6 @@ pub fn resolve_stream_json(video_id: &str) -> anyhow::Result<String> {
         let stream = match first {
             Ok(s) => Ok((s, innertube::UA)),
             Err(first_err) => {
-                // Retry once with fresh visitor_data (matches Windows `visionos_stream`).
                 let vd2 = st.api.visitor_data(true).await.unwrap_or_default();
                 match innertube::audio_stream(&http, video_id, &vd2, innertube::Want::Play).await {
                     Ok(s) => Ok((s, innertube::UA)),
@@ -214,48 +401,83 @@ pub fn resolve_stream_json(video_id: &str) -> anyhow::Result<String> {
 mod android_jni {
     use jni::JNIEnv;
     use jni::objects::{JClass, JString};
-    use jni::sys::jstring;
+    use jni::sys::{jboolean, jint, jstring};
 
     fn into_jstring(env: JNIEnv, s: String) -> jstring {
         env.new_string(s).map(|j| j.into_raw()).unwrap_or(std::ptr::null_mut())
     }
 
+    fn get_str(env: &mut JNIEnv, s: &JString) -> anyhow::Result<String> {
+        Ok(env.get_string(s)?.into())
+    }
+
     #[unsafe(no_mangle)]
-    pub extern "system" fn Java_dev_ark_proof_ArkBridge_init(
-        mut env: JNIEnv,
-        _class: JClass,
-        data_dir: JString,
-    ) {
-        if let Ok(d) = env.get_string(&data_dir) {
-            let d: String = d.into();
+    pub extern "system" fn Java_dev_ark_proof_ArkBridge_init(mut env: JNIEnv, _class: JClass, data_dir: JString) {
+        if let Ok(d) = get_str(&mut env, &data_dir) {
             crate::init_data_dir(&d);
         }
     }
 
     #[unsafe(no_mangle)]
-    pub extern "system" fn Java_dev_ark_proof_ArkBridge_setCookie(
-        mut env: JNIEnv,
-        _class: JClass,
-        cookie: JString,
-    ) {
-        if let Ok(c) = env.get_string(&cookie) {
-            let c: String = c.into();
+    pub extern "system" fn Java_dev_ark_proof_ArkBridge_setCookie(mut env: JNIEnv, _class: JClass, cookie: JString) {
+        if let Ok(c) = get_str(&mut env, &cookie) {
             crate::set_cookie(&c);
         }
     }
 
     #[unsafe(no_mangle)]
-    pub extern "system" fn Java_dev_ark_proof_ArkBridge_searchSongs(
+    pub extern "system" fn Java_dev_ark_proof_ArkBridge_searchSongs(mut env: JNIEnv, _class: JClass, query: JString) -> jstring {
+        let out = match get_str(&mut env, &query) {
+            Ok(q) => crate::search_songs_json(&q).unwrap_or_else(|e| serde_json::json!({ "error": format!("{e:#}") }).to_string()),
+            Err(e) => serde_json::json!({ "error": format!("{e:#}") }).to_string(),
+        };
+        into_jstring(env, out)
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_dev_ark_proof_ArkBridge_homeFeed(env: JNIEnv, _class: JClass) -> jstring {
+        let out = crate::home_feed_json().unwrap_or_else(|e| serde_json::json!({ "error": format!("{e:#}") }).to_string());
+        into_jstring(env, out)
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_dev_ark_proof_ArkBridge_library(env: JNIEnv, _class: JClass) -> jstring {
+        let out = crate::library_json().unwrap_or_else(|e| serde_json::json!({ "error": format!("{e:#}") }).to_string());
+        into_jstring(env, out)
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_dev_ark_proof_ArkBridge_openCollection(
         mut env: JNIEnv,
         _class: JClass,
-        query: JString,
+        id: JString,
+        is_album: jboolean,
     ) -> jstring {
-        let q: String = match env.get_string(&query) {
-            Ok(s) => s.into(),
-            Err(e) => return into_jstring(env, format!(r#"{{"error":{:?}}}"#, e.to_string())),
+        let out = match get_str(&mut env, &id) {
+            Ok(cid) => crate::open_collection_json(&cid, is_album != 0)
+                .unwrap_or_else(|e| serde_json::json!({ "error": format!("{e:#}") }).to_string()),
+            Err(e) => serde_json::json!({ "error": format!("{e:#}") }).to_string(),
         };
-        let out = crate::search_songs_json(&q)
-            .unwrap_or_else(|e| serde_json::json!({ "error": format!("{e:#}") }).to_string());
+        into_jstring(env, out)
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_dev_ark_proof_ArkBridge_fetchLyrics(
+        mut env: JNIEnv,
+        _class: JClass,
+        video_id: JString,
+        title: JString,
+        artist: JString,
+        duration_secs: jint,
+    ) -> jstring {
+        let out = match (get_str(&mut env, &video_id), get_str(&mut env, &title), get_str(&mut env, &artist)) {
+            (Ok(id), Ok(t), Ok(a)) => {
+                let dur = if duration_secs > 0 { Some(duration_secs as u32) } else { None };
+                crate::fetch_lyrics_json(&id, &t, &a, dur)
+                    .unwrap_or_else(|e| serde_json::json!({ "error": format!("{e:#}") }).to_string())
+            }
+            (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => serde_json::json!({ "error": format!("{e:#}") }).to_string(),
+        };
         into_jstring(env, out)
     }
 
@@ -265,12 +487,11 @@ mod android_jni {
         _class: JClass,
         video_id: JString,
     ) -> jstring {
-        let id: String = match env.get_string(&video_id) {
-            Ok(s) => s.into(),
-            Err(e) => return into_jstring(env, format!(r#"{{"error":{:?}}}"#, e.to_string())),
+        let out = match get_str(&mut env, &video_id) {
+            Ok(id) => crate::resolve_stream_json(&id)
+                .unwrap_or_else(|e| serde_json::json!({ "error": format!("{e:#}") }).to_string()),
+            Err(e) => serde_json::json!({ "error": format!("{e:#}") }).to_string(),
         };
-        let out = crate::resolve_stream_json(&id)
-            .unwrap_or_else(|e| serde_json::json!({ "error": format!("{e:#}") }).to_string());
         into_jstring(env, out)
     }
 }

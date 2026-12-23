@@ -2,7 +2,7 @@ package dev.ark.proof
 
 /**
  * JNI bridge to `crates/ark-ffi` (libark_ffi.so).
- * Rust reuses `src/ytm.rs`, `src/innertube.rs`, `src/webmusic.rs`, and `src/jsc.rs` directly.
+ * Rust reuses `src/ytm.rs`, `src/innertube.rs`, `src/webmusic.rs`, `src/jsc.rs`, and `src/lyrics.rs` directly.
  */
 object ArkBridge {
     init {
@@ -12,5 +12,9 @@ object ArkBridge {
     external fun init(dataDir: String)
     external fun setCookie(cookie: String)
     external fun searchSongs(query: String): String
+    external fun homeFeed(): String
+    external fun library(): String
+    external fun openCollection(id: String, isAlbum: Boolean): String
+    external fun fetchLyrics(videoId: String, title: String, artist: String, durationSecs: Int): String
     external fun resolveStream(videoId: String): String
 }

@@ -28,6 +28,33 @@ pub mod vault {
     pub fn delete(_name: &str, _data_dir: &Path) {}
 }
 
+pub mod turnstile {
+    use std::path::PathBuf;
+
+    pub fn obtain(_profile: PathBuf) -> anyhow::Result<String> {
+        anyhow::bail!("Turnstile verification is not available on Android")
+    }
+}
+
+pub mod cache {
+    use std::path::Path;
+
+    pub fn sweep_capped(_dir: &Path, _ttl: std::time::Duration, _max_bytes: u64) {}
+
+    pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+        if let Some(p) = path.parent() {
+            std::fs::create_dir_all(p)?;
+        }
+        std::fs::write(path, bytes)
+    }
+
+    pub fn touch(_path: &Path) {}
+
+    pub fn trim(_dir: &Path, _ext: &str, _cap: u64, _keep: impl FnMut(&Path, u64) -> bool) -> (usize, u64) {
+        (0, 0)
+    }
+}
+
 pub mod proxy {
     pub const CONNECT: std::time::Duration = std::time::Duration::from_secs(10);
 

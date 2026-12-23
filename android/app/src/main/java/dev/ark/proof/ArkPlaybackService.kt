@@ -1,0 +1,328 @@
+package dev.ark.proof
+
+import android.app.PendingIntent
+import android.content.Intent
+import android.net.Uri
+import android.os.Bundle
+import androidx.annotation.OptIn
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.ForwardingPlayer
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.session.CommandButton
+import androidx.media3.session.MediaSession
+import androidx.media3.session.MediaSessionService
+import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionResult
+import com.google.common.util.concurrent.Futures
+import com.google.common.util.concurrent.ListenableFuture
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+
+data class PlaybackUiState(
+    val queue: List<TrackItem> = emptyList(),
+    val queueIndex: Int = -1,
+    val statusText: String? = null,
+)
+
+@OptIn(UnstableApi::class)
+class ArkPlaybackService : MediaSessionService() {
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private var resolveJob: Job? = null
+
+    private lateinit var exoPlayer: ExoPlayer
+    private lateinit var sessionPlayer: ArkSessionPlayer
+    private lateinit var httpFactory: DefaultHttpDataSource.Factory
+    private var mediaSession: MediaSession? = null
+
+    private var queue: List<TrackItem> = emptyList()
+    private var queueIndex: Int = -1
+    private var shuffle: Boolean = false
+    private var repeat: Int = Player.REPEAT_MODE_OFF
+
+    override fun onCreate() {
+        super.onCreate()
+        ArkBridge.init(filesDir.absolutePath)
+        AuthStore.loadCookie(this)?.let { ArkBridge.setCookie(it) }
+
+        httpFactory = DefaultHttpDataSource.Factory()
+            .setUserAgent("Ark-Android/0.1")
+            .setAllowCrossProtocolRedirects(true)
+
+        exoPlayer = ExoPlayer.Builder(this)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(httpFactory))
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+                    .setUsage(C.USAGE_MEDIA)
+                    .build(),
+                true,
+            )
+            .setHandleAudioBecomingNoisy(true)
+            .build()
+
+        exoPlayer.addListener(object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_ENDED) {
+                    playNext(auto = true)
+                }
+            }
+        })
+
+        sessionPlayer = ArkSessionPlayer(exoPlayer)
+
+        val launchIntent = packageManager.getLaunchIntentForPackage(packageName)
+        val pending = launchIntent?.let {
+            PendingIntent.getActivity(
+                this,
+                0,
+                it.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+        }
+
+        val builder = MediaSession.Builder(this, sessionPlayer)
+            .setCallback(SessionCallback())
+        if (pending != null) {
+            builder.setSessionActivity(pending)
+        }
+        mediaSession = builder.build()
+    }
+
+    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = mediaSession
+
+    override fun onDestroy() {
+        resolveJob?.cancel()
+        serviceScope.cancel()
+        mediaSession?.run {
+            exoPlayer.release()
+            release()
+            mediaSession = null
+        }
+        super.onDestroy()
+    }
+
+    private fun updateUiState(status: String?) {
+        _uiState.value = PlaybackUiState(queue = queue, queueIndex = queueIndex, statusText = status)
+    }
+
+    private fun hasNext(): Boolean {
+        if (queue.isEmpty()) return false
+        if (repeat == Player.REPEAT_MODE_ALL || repeat == Player.REPEAT_MODE_ONE) return true
+        if (shuffle && queue.size > 1) return true
+        return queueIndex + 1 < queue.size
+    }
+
+    private fun hasPrevious(): Boolean {
+        if (queue.isEmpty()) return false
+        if (repeat == Player.REPEAT_MODE_ALL || repeat == Player.REPEAT_MODE_ONE) return true
+        return queueIndex > 0 || exoPlayer.currentPosition > 3000L
+    }
+
+    private fun playAt(index: Int) {
+        if (index !in queue.indices) return
+        queueIndex = index
+        val track = queue[index]
+        updateUiState("Loading ${track.title}...")
+
+        resolveJob?.cancel()
+        resolveJob = serviceScope.launch {
+            val res = withContext(Dispatchers.IO) { ArkBridge.resolveStream(track.id) }
+            runCatching {
+                val obj = JSONObject(res)
+                if (obj.has("error")) {
+                    updateUiState(obj.getString("error"))
+                } else {
+                    val url = obj.getString("url")
+                    val ua = obj.optString("user_agent", "")
+                    if (ua.isNotBlank()) {
+                        httpFactory.setUserAgent(ua)
+                    }
+                    exoPlayer.setMediaItem(buildMediaItem(track, url))
+                    exoPlayer.prepare()
+                    exoPlayer.play()
+                    updateUiState(null)
+                }
+            }.onFailure {
+                updateUiState("Stream error: ${it.message}")
+            }
+        }
+    }
+
+    private fun playNext(auto: Boolean = false) {
+        if (queue.isEmpty()) return
+        val next = when {
+            auto && repeat == Player.REPEAT_MODE_ONE -> queueIndex
+            shuffle && queue.size > 1 -> queue.indices.filter { it != queueIndex }.random()
+            queueIndex + 1 < queue.size -> queueIndex + 1
+            repeat == Player.REPEAT_MODE_ALL -> 0
+            else -> -1
+        }
+        if (next >= 0) {
+            playAt(next)
+        }
+    }
+
+    private fun playPrevious() {
+        if (queue.isEmpty()) return
+        if (exoPlayer.currentPosition > 3000L) {
+            exoPlayer.seekTo(0L)
+            return
+        }
+        val prev = when {
+            queueIndex - 1 >= 0 -> queueIndex - 1
+            repeat == Player.REPEAT_MODE_ALL -> queue.lastIndex
+            else -> 0
+        }
+        playAt(prev)
+    }
+
+    private inner class SessionCallback : MediaSession.Callback {
+        override fun onConnect(
+            session: MediaSession,
+            controller: MediaSession.ControllerInfo,
+        ): MediaSession.ConnectionResult {
+            val sessionCommands = MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon()
+                .add(SessionCommand(CMD_SET_QUEUE, Bundle.EMPTY))
+                .build()
+            val playerCommands = MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS.buildUpon()
+                .add(Player.COMMAND_SEEK_TO_NEXT)
+                .add(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
+                .add(Player.COMMAND_SEEK_TO_PREVIOUS)
+                .add(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
+                .add(Player.COMMAND_SET_SHUFFLE_MODE)
+                .add(Player.COMMAND_SET_REPEAT_MODE)
+                .build()
+            return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
+                .setAvailableSessionCommands(sessionCommands)
+                .setAvailablePlayerCommands(playerCommands)
+                .build()
+        }
+
+        override fun onCustomCommand(
+            session: MediaSession,
+            controller: MediaSession.ControllerInfo,
+            customCommand: SessionCommand,
+            args: Bundle,
+        ): ListenableFuture<SessionResult> {
+            if (customCommand.customAction == CMD_SET_QUEUE) {
+                val json = args.getString(ARG_TRACKS_JSON) ?: "[]"
+                val index = args.getInt(ARG_INDEX, 0)
+                val parsed = runCatching { parseQueue(JSONArray(json)) }.getOrDefault(emptyList())
+                if (parsed.isNotEmpty()) {
+                    queue = parsed
+                    playAt(index.coerceIn(0, parsed.lastIndex))
+                }
+                return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+            }
+            return super.onCustomCommand(session, controller, customCommand, args)
+        }
+    }
+
+    private inner class ArkSessionPlayer(player: Player) : ForwardingPlayer(player) {
+        override fun getAvailableCommands(): Player.Commands {
+            return super.getAvailableCommands().buildUpon()
+                .add(COMMAND_SEEK_TO_NEXT)
+                .add(COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
+                .add(COMMAND_SEEK_TO_PREVIOUS)
+                .add(COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
+                .add(COMMAND_SET_SHUFFLE_MODE)
+                .add(COMMAND_SET_REPEAT_MODE)
+                .build()
+        }
+
+        override fun isCommandAvailable(command: Int): Boolean = when (command) {
+            COMMAND_SEEK_TO_NEXT, COMMAND_SEEK_TO_NEXT_MEDIA_ITEM -> hasNext()
+            COMMAND_SEEK_TO_PREVIOUS, COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM -> hasPrevious()
+            COMMAND_SET_SHUFFLE_MODE, COMMAND_SET_REPEAT_MODE -> true
+            else -> super.isCommandAvailable(command)
+        }
+
+        override fun hasNextMediaItem(): Boolean = hasNext()
+        override fun hasPreviousMediaItem(): Boolean = hasPrevious()
+
+        override fun seekToNext() {
+            playNext(auto = false)
+        }
+
+        override fun seekToNextMediaItem() {
+            playNext(auto = false)
+        }
+
+        override fun seekToPrevious() {
+            playPrevious()
+        }
+
+        override fun seekToPreviousMediaItem() {
+            playPrevious()
+        }
+
+        override fun getShuffleModeEnabled(): Boolean = shuffle
+
+        override fun setShuffleModeEnabled(shuffleModeEnabled: Boolean) {
+            shuffle = shuffleModeEnabled
+            super.setShuffleModeEnabled(shuffleModeEnabled)
+        }
+
+        override fun getRepeatMode(): Int = repeat
+
+        override fun setRepeatMode(repeatMode: Int) {
+            repeat = repeatMode
+            // Keep ExoPlayer's own repeat OFF so STATE_ENDED always triggers playNext(auto = true)
+            super.setRepeatMode(REPEAT_MODE_OFF)
+        }
+    }
+
+    companion object {
+        const val CMD_SET_QUEUE = "dev.ark.proof.SET_QUEUE"
+        const val ARG_TRACKS_JSON = "tracks_json"
+        const val ARG_INDEX = "index"
+
+        private val _uiState = MutableStateFlow(PlaybackUiState())
+        val uiState: StateFlow<PlaybackUiState> = _uiState.asStateFlow()
+
+        fun buildMediaItem(track: TrackItem, streamUrl: String): MediaItem {
+            val meta = MediaMetadata.Builder()
+                .setTitle(track.title)
+                .setArtist(track.artist)
+                .apply {
+                    track.thumbnailUrl?.takeIf { it.isNotBlank() }?.let {
+                        setArtworkUri(Uri.parse(it))
+                    }
+                }
+                .build()
+            return MediaItem.Builder()
+                .setMediaId(track.id)
+                .setUri(streamUrl)
+                .setMediaMetadata(meta)
+                .build()
+        }
+
+        private fun parseQueue(arr: JSONArray): List<TrackItem> = (0 until arr.length()).map { i ->
+            val o = arr.getJSONObject(i)
+            TrackItem(
+                id = o.getString("id"),
+                title = o.getString("title"),
+                artist = o.optString("artist", ""),
+                durationSecs = if (o.isNull("duration_secs")) null else o.getInt("duration_secs"),
+                thumbnailUrl = if (o.isNull("thumbnail_url")) null else o.optString("thumbnail_url").takeIf { it.isNotBlank() },
+            )
+        }
+    }
+}
