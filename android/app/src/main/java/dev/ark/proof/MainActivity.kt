@@ -30,16 +30,23 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.media3.common.Player
@@ -128,6 +135,7 @@ class MainActivity : ComponentActivity() {
         }
 
         ArkBridge.init(filesDir.absolutePath)
+        DownloadStore.init(this)
         val initialSignedIn = AuthStore.loadCookie(this)?.let { cookie ->
             ArkBridge.setCookie(cookie)
             true
@@ -154,7 +162,14 @@ private fun ArkApp(initialSignedIn: Boolean) {
     var showSettings by remember { mutableStateOf(false) }
     var activeTab by remember { mutableStateOf(BottomTab.Home) }
     var openCollectionTitle by remember { mutableStateOf<String?>(null) }
+    var openCollectionId by remember { mutableStateOf<String?>(null) }
     var collectionTracks by remember { mutableStateOf<List<TrackItem>>(emptyList()) }
+    var removeConfirmTrack by remember { mutableStateOf<TrackItem?>(null) }
+
+    val downloadStates by DownloadStore.states.collectAsState()
+    val downloadedTracks by DownloadStore.downloadedTracks.collectAsState()
+    val wifiOnly by DownloadStore.wifiOnly.collectAsState()
+    val downloadStatus by DownloadStore.statusMessage.collectAsState()
 
     var likedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
 
@@ -170,7 +185,7 @@ private fun ArkApp(initialSignedIn: Boolean) {
     var repeatMode by remember { mutableIntStateOf(Player.REPEAT_MODE_OFF) }
     var overlay by remember { mutableStateOf(PlayerOverlay.None) }
     var localStatus by remember { mutableStateOf<String?>(null) }
-    val statusText = playbackState.statusText ?: localStatus
+    val statusText = playbackState.statusText ?: downloadStatus ?: localStatus
     var lyricsState by remember { mutableStateOf(LyricsState()) }
 
     LaunchedEffect(signedIn) {
@@ -327,8 +342,14 @@ private fun ArkApp(initialSignedIn: Boolean) {
     val backdropState = rememberArkBackdropState(
         coverUrl = currentTrack?.hiResThumbnailUrl ?: currentTrack?.thumbnailUrl,
     )
+    val backdropLayer = rememberGraphicsLayer()
+    var backdropOrigin by remember { mutableStateOf(Offset.Zero) }
 
-    CompositionLocalProvider(LocalArkAccent provides backdropState.accentColor) {
+    CompositionLocalProvider(
+        LocalArkAccent provides backdropState.accentColor,
+        LocalBackdropLayer provides backdropLayer,
+        LocalBackdropOrigin provides backdropOrigin,
+    ) {
         if (showSettings) {
             SettingsScreen(
                 onBack = { showSettings = false },
@@ -347,13 +368,24 @@ private fun ArkApp(initialSignedIn: Boolean) {
         val isPlayerOverlay = currentTrack != null && overlay != PlayerOverlay.None
 
         Box(modifier = Modifier.fillMaxSize()) {
-            ArkBackdropBackground(
-                state = backdropState,
-                isPlayerOverlay = isPlayerOverlay,
-                modifier = Modifier.fillMaxSize(),
-            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .onGloballyPositioned { backdropOrigin = it.positionInRoot() }
+                    .drawWithContent {
+                        backdropLayer.record {
+                            this@drawWithContent.drawContent()
+                        }
+                        drawLayer(backdropLayer)
+                    },
+            ) {
+                ArkBackdropBackground(
+                    state = backdropState,
+                    isPlayerOverlay = isPlayerOverlay,
+                    modifier = Modifier.fillMaxSize(),
+                )
 
-            if (isPlayerOverlay && currentTrack != null) {
+                if (isPlayerOverlay && currentTrack != null) {
                 when (overlay) {
                     PlayerOverlay.Full -> FullPlayerScreen(
                         track = currentTrack,
@@ -434,135 +466,67 @@ private fun ArkApp(initialSignedIn: Boolean) {
                     onPlayTrack = { list, idx -> playAt(list, idx, "Search") },
                 )
             } else {
-                Scaffold(
-                    containerColor = Color.Transparent,
-                    contentWindowInsets = WindowInsets(0, 0, 0, 0),
-                    topBar = {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .statusBarsPadding()
-                                .padding(start = 16.dp, end = 8.dp, top = 10.dp, bottom = 6.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Image(
-                                    painter = painterResource(R.drawable.ark_logo),
-                                    contentDescription = "Ark logo",
-                                    modifier = Modifier.size(28.dp),
-                                )
-                                Text("Ark", style = MaterialTheme.typography.titleLarge)
-                            }
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                IconButton(onClick = { showSearch = true }, modifier = Modifier.size(48.dp)) {
-                                    Icon(Icons.Rounded.Search, contentDescription = "Search", tint = ArkText)
-                                }
-                                IconButton(onClick = { showSettings = true }, modifier = Modifier.size(48.dp)) {
-                                    Icon(Icons.Rounded.Settings, contentDescription = "Settings", tint = ArkText)
-                                }
-                            }
-                        }
-                    },
-                    bottomBar = {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(
-                                    ArkSurfaceLowest.copy(
-                                        alpha = if (backdropState.currentArt != null) 0.72f else 1f,
-                                    ),
-                                )
-                                .navigationBarsPadding(),
-                        ) {
-                            statusText?.let { msg ->
-                                Text(
-                                    text = msg,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = backdropState.accentColor,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-                                )
-                            }
-                    if (currentTrack != null) {
-                        MiniPlayerBar(
-                            track = currentTrack,
-                            isPlaying = isPlaying,
-                            positionMs = positionMs,
-                            durationMs = durationMs,
-                            onTogglePlay = {
-                                val c = controller ?: return@MiniPlayerBar
-                                if (c.isPlaying) c.pause() else c.play()
-                            },
-                            onPrevious = { controller?.seekToPrevious() },
-                            onNext = { controller?.seekToNext() },
-                            onOpenFull = { overlay = PlayerOverlay.Full },
-                        )
-                    }
-                    HorizontalDivider(color = ArkOutlineVariant.copy(alpha = 0.4f))
+                val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+                val listBottomPadding = (if (currentTrack != null) 152.dp else 76.dp) + navBottom
+                Column(modifier = Modifier.fillMaxSize()) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                            .statusBarsPadding()
+                            .padding(start = 16.dp, end = 8.dp, top = 10.dp, bottom = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        BottomTab.entries.forEach { tab ->
-                            val selected = activeTab == tab && openCollectionTitle == null
-                            val icon = when (tab) {
-                                BottomTab.Home -> Icons.Rounded.Home
-                                BottomTab.Explore -> Icons.Rounded.Explore
-                                BottomTab.Library -> Icons.Rounded.LibraryMusic
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Image(
+                                painter = painterResource(R.drawable.ark_logo),
+                                contentDescription = "Ark logo",
+                                modifier = Modifier.size(28.dp),
+                            )
+                            Text("Ark", style = MaterialTheme.typography.titleLarge)
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(onClick = { showSearch = true }, modifier = Modifier.size(48.dp)) {
+                                Icon(Icons.Rounded.Search, contentDescription = "Search", tint = ArkText)
                             }
-                            Column(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .heightIn(min = 48.dp)
-                                    .clickable {
-                                        openCollectionTitle = null
-                                        activeTab = tab
-                                    }
-                                    .padding(vertical = 4.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.Center,
-                            ) {
-                                Icon(
-                                    imageVector = icon,
-                                    contentDescription = tab.label,
-                                    tint = if (selected) ArkText else ArkTextDim,
-                                    modifier = Modifier.size(22.dp),
-                                )
-                                Spacer(Modifier.height(2.dp))
-                                Text(
-                                    text = tab.label,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = if (selected) ArkText else ArkTextDim,
-                                )
+                            IconButton(onClick = { showSettings = true }, modifier = Modifier.size(48.dp)) {
+                                Icon(Icons.Rounded.Settings, contentDescription = "Settings", tint = ArkText)
                             }
                         }
                     }
-                }
-            },
-        ) { padding ->
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(padding),
-            ) {
-                if (openCollectionTitle != null) {
-                    CollectionScreen(
-                        title = openCollectionTitle!!,
-                        tracks = collectionTracks,
-                        activeTrackId = currentTrack?.id,
-                        likedIds = likedIds,
-                        onToggleLike = ::toggleLike,
-                        onBack = { openCollectionTitle = null },
-                        onPlayTrack = { idx -> playAt(collectionTracks, idx, openCollectionTitle!!) },
-                    )
-                } else {
-                    when (activeTab) {
-                        BottomTab.Home -> HomeTab(
-                            activeTrackId = currentTrack?.id,
-                            likedIds = likedIds,
+
+                    Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                        if (openCollectionTitle != null) {
+                            CollectionScreen(
+                                collectionId = openCollectionId,
+                                title = openCollectionTitle!!,
+                                tracks = collectionTracks,
+                                activeTrackId = currentTrack?.id,
+                                likedIds = likedIds,
+                                downloadStates = downloadStates,
+                                bottomPadding = listBottomPadding,
+                                onToggleLike = ::toggleLike,
+                                onDownloadClick = { track ->
+                                    when (downloadStates[track.id]) {
+                                        is DownloadState.Queued, is DownloadState.Downloading -> ArkDownloadService.cancelOne(context, track.id)
+                                        is DownloadState.Downloaded -> removeConfirmTrack = track
+                                        else -> ArkDownloadService.enqueue(context, listOf(track))
+                                    }
+                                },
+                                onDownloadAll = { ArkDownloadService.enqueue(context, collectionTracks) },
+                                onCancelAllDownloads = { ArkDownloadService.cancelAll(context) },
+                                onBack = {
+                                    openCollectionTitle = null
+                                    openCollectionId = null
+                                },
+                                onPlayTrack = { idx -> playAt(collectionTracks, idx, openCollectionTitle!!) },
+                            )
+                        } else {
+                            when (activeTab) {
+                                BottomTab.Home -> HomeTab(
+                                    activeTrackId = currentTrack?.id,
+                                    likedIds = likedIds,
+                                    bottomPadding = listBottomPadding,
                             onToggleLike = ::toggleLike,
                             onPlayTrack = { list, idx, src -> playAt(list, idx, src) },
                             onOpenCard = { card ->
@@ -585,6 +549,7 @@ private fun ArkApp(initialSignedIn: Boolean) {
                         BottomTab.Explore -> ExploreTab(
                             activeTrackId = currentTrack?.id,
                             likedIds = likedIds,
+                            bottomPadding = listBottomPadding,
                             onToggleLike = ::toggleLike,
                             onPlayTrack = { list, idx, src -> playAt(list, idx, src) },
                             onOpenCard = { card ->
@@ -627,6 +592,16 @@ private fun ArkApp(initialSignedIn: Boolean) {
                             },
                         )
                         BottomTab.Library -> LibraryTab(
+                            activeTrackId = currentTrack?.id,
+                            likedIds = likedIds,
+                            downloadedTracks = downloadedTracks,
+                            downloadStates = downloadStates,
+                            wifiOnly = wifiOnly,
+                            bottomPadding = listBottomPadding,
+                            onToggleLike = ::toggleLike,
+                            onToggleWifiOnly = { DownloadStore.setWifiOnly(context, !wifiOnly) },
+                            onRemoveDownload = { removeConfirmTrack = it },
+                            onPlayTrack = { list, idx, src -> playAt(list, idx, src) },
                             onOpenCard = { card ->
                                 scope.launch {
                                     localStatus = "Opening ${card.title}..."
@@ -637,6 +612,7 @@ private fun ArkApp(initialSignedIn: Boolean) {
                                             localStatus = obj.getString("error")
                                         } else {
                                             collectionTracks = parseTracks(obj.getJSONArray("tracks"))
+                                            openCollectionId = card.id
                                             openCollectionTitle = obj.optString("title", card.title)
                                             localStatus = null
                                         }
@@ -648,6 +624,110 @@ private fun ArkApp(initialSignedIn: Boolean) {
                 }
             }
         }
+                }
+            } // end backdropLayer-recorded Box
+
+            if (!isPlayerOverlay && !showSearch) {
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .navigationBarsPadding(),
+                ) {
+                    statusText?.let { msg ->
+                        Text(
+                            text = msg,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = backdropState.accentColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                        )
+                    }
+                    if (currentTrack != null) {
+                        MiniPlayerBar(
+                            track = currentTrack,
+                            isPlaying = isPlaying,
+                            positionMs = positionMs,
+                            durationMs = durationMs,
+                            onTogglePlay = {
+                                val c = controller ?: return@MiniPlayerBar
+                                if (c.isPlaying) c.pause() else c.play()
+                            },
+                            onPrevious = { controller?.seekToPrevious() },
+                            onNext = { controller?.seekToNext() },
+                            onOpenFull = { overlay = PlayerOverlay.Full },
+                        )
+                    }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(ArkSurfaceLowest),
+                    ) {
+                        HorizontalDivider(color = ArkOutlineVariant.copy(alpha = 0.4f))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                        ) {
+                            BottomTab.entries.forEach { tab ->
+                                val selected = activeTab == tab && openCollectionTitle == null
+                                val icon = when (tab) {
+                                    BottomTab.Home -> Icons.Rounded.Home
+                                    BottomTab.Explore -> Icons.Rounded.Explore
+                                    BottomTab.Library -> Icons.Rounded.LibraryMusic
+                                }
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .clickable {
+                                            openCollectionTitle = null
+                                            activeTab = tab
+                                        }
+                                        .padding(vertical = 4.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = icon,
+                                        contentDescription = tab.label,
+                                        tint = if (selected) ArkText else ArkTextDim,
+                                        modifier = Modifier.size(22.dp),
+                                    )
+                                    Spacer(Modifier.height(2.dp))
+                                    Text(
+                                        text = tab.label,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = if (selected) ArkText else ArkTextDim,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            removeConfirmTrack?.let { target ->
+                AlertDialog(
+                    onDismissRequest = { removeConfirmTrack = null },
+                    containerColor = ArkSurfaceHigh,
+                    title = { Text("Remove download?", color = ArkText) },
+                    text = { Text("Remove \"${target.title}\" from offline storage?", color = ArkTextDim) },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            DownloadStore.remove(context, target.id)
+                            removeConfirmTrack = null
+                        }) {
+                            Text("Remove", color = ArkPrimary)
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { removeConfirmTrack = null }) {
+                            Text("Cancel", color = ArkTextDim)
+                        }
+                    },
+                )
             }
         }
     }
@@ -715,6 +795,7 @@ private fun WelcomeScreen(onSignInClick: () -> Unit) {
 private fun HomeTab(
     activeTrackId: String?,
     likedIds: Set<String>,
+    bottomPadding: Dp,
     onToggleLike: (String) -> Unit,
     onPlayTrack: (List<TrackItem>, Int, String) -> Unit,
     onOpenCard: (CardItem) -> Unit,
@@ -799,7 +880,7 @@ private fun HomeTab(
             error != null -> Box(Modifier.fillMaxSize().padding(16.dp), contentAlignment = Alignment.Center) { Text(error!!, color = ArkTextDim) }
             else -> LazyColumn(
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = bottomPadding),
                 verticalArrangement = Arrangement.spacedBy(24.dp),
             ) {
                 if (fallbackSongs.isNotEmpty()) {
@@ -885,6 +966,7 @@ private fun SongShelfSection(
 private fun ExploreTab(
     activeTrackId: String?,
     likedIds: Set<String>,
+    bottomPadding: Dp,
     onToggleLike: (String) -> Unit,
     onPlayTrack: (List<TrackItem>, Int, String) -> Unit,
     onOpenCard: (CardItem) -> Unit,
@@ -927,7 +1009,7 @@ private fun ExploreTab(
         error != null -> Box(Modifier.fillMaxSize().padding(16.dp), contentAlignment = Alignment.Center) { Text(error!!, color = ArkTextDim) }
         else -> LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = bottomPadding),
             verticalArrangement = Arrangement.spacedBy(24.dp),
         ) {
             if (topTracks.isNotEmpty()) {
@@ -1171,7 +1253,19 @@ private fun SearchScreen(
 }
 
 @Composable
-private fun LibraryTab(onOpenCard: (CardItem) -> Unit) {
+private fun LibraryTab(
+    activeTrackId: String?,
+    likedIds: Set<String>,
+    downloadedTracks: List<TrackItem>,
+    downloadStates: Map<String, DownloadState>,
+    wifiOnly: Boolean,
+    bottomPadding: Dp,
+    onToggleLike: (String) -> Unit,
+    onToggleWifiOnly: () -> Unit,
+    onRemoveDownload: (TrackItem) -> Unit,
+    onPlayTrack: (List<TrackItem>, Int, String) -> Unit,
+    onOpenCard: (CardItem) -> Unit,
+) {
     var filter by remember { mutableStateOf("All") }
     var playlists by remember { mutableStateOf<List<CardItem>>(emptyList()) }
     var albums by remember { mutableStateOf<List<CardItem>>(emptyList()) }
@@ -1182,18 +1276,31 @@ private fun LibraryTab(onOpenCard: (CardItem) -> Unit) {
         val json = withContext(Dispatchers.IO) { ArkBridge.library() }
         runCatching {
             val obj = JSONObject(json)
-            playlists = parseCards(obj.optJSONArray("playlists") ?: JSONArray())
+            val loadedPlaylists = parseCards(obj.optJSONArray("playlists") ?: JSONArray())
+            playlists = if (loadedPlaylists.any { it.id == "LM" || it.id == "VLLM" }) {
+                loadedPlaylists
+            } else {
+                listOf(
+                    CardItem(
+                        id = "LM",
+                        isAlbum = false,
+                        title = "Liked Music",
+                        subtitle = "Your liked songs",
+                        thumbnailUrl = null,
+                    ),
+                ) + loadedPlaylists
+            }
             albums = parseCards(obj.optJSONArray("albums") ?: JSONArray())
         }
         loading = false
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        Row(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            listOf("All", "Playlists", "Albums").forEach { label ->
+            items(listOf("All", "Downloads", "Playlists", "Albums")) { label ->
                 val selected = filter == label
                 Surface(
                     color = if (selected) ArkPrimary else ArkSurfaceHigh,
@@ -1209,16 +1316,82 @@ private fun LibraryTab(onOpenCard: (CardItem) -> Unit) {
             }
         }
 
-        if (loading) {
+        if (loading && filter != "Downloads") {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = ArkPrimary) }
         } else {
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(16.dp),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = bottomPadding),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
+                if (filter == "Downloads" || (filter == "All" && downloadedTracks.isNotEmpty())) {
+                    item {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("Downloads (${downloadedTracks.size})", style = MaterialTheme.typography.headlineSmall)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Surface(
+                                    color = if (wifiOnly) ArkPrimary else ArkSurfaceHigh,
+                                    shape = RoundedCornerShape(999.dp),
+                                    modifier = Modifier
+                                        .height(36.dp)
+                                        .clickable(onClick = onToggleWifiOnly),
+                                ) {
+                                    Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 12.dp)) {
+                                        Text(
+                                            text = if (wifiOnly) "Wi-Fi only: On" else "Wi-Fi only",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = if (wifiOnly) ArkOnPrimary else ArkText,
+                                        )
+                                    }
+                                }
+                                if (downloadedTracks.isNotEmpty()) {
+                                    Surface(
+                                        color = ArkPrimary,
+                                        shape = RoundedCornerShape(999.dp),
+                                        modifier = Modifier
+                                            .height(36.dp)
+                                            .clickable { onPlayTrack(downloadedTracks, 0, "Downloads") },
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 12.dp)) {
+                                            Text("Play all", style = MaterialTheme.typography.labelMedium, color = ArkOnPrimary)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (downloadedTracks.isEmpty()) {
+                        item {
+                            Text(
+                                text = "No offline downloads yet. Open Liked Music to download songs.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = ArkTextDim,
+                                modifier = Modifier.padding(vertical = 12.dp),
+                            )
+                        }
+                    } else {
+                        itemsIndexed(downloadedTracks) { idx, track ->
+                            TrackRow(
+                                track = track,
+                                isActive = track.id == activeTrackId,
+                                isLiked = track.id in likedIds,
+                                downloadState = downloadStates[track.id] ?: DownloadState.Downloaded,
+                                onDownloadClick = { onRemoveDownload(track) },
+                                onToggleLike = { onToggleLike(track.id) },
+                                onClick = { onPlayTrack(downloadedTracks, idx, "Downloads") },
+                            )
+                        }
+                    }
+                }
                 if ((filter == "All" || filter == "Playlists") && playlists.isNotEmpty()) {
-                    item { Text("Playlists", style = MaterialTheme.typography.headlineSmall) }
+                    item {
+                        if (filter == "All" && downloadedTracks.isNotEmpty()) Spacer(Modifier.height(6.dp))
+                        Text("Playlists", style = MaterialTheme.typography.headlineSmall)
+                    }
                     items(playlists) { card ->
                         CollectionRow(card = card, onClick = { onOpenCard(card) })
                     }
@@ -1239,14 +1412,26 @@ private fun LibraryTab(onOpenCard: (CardItem) -> Unit) {
 
 @Composable
 private fun CollectionScreen(
+    collectionId: String?,
     title: String,
     tracks: List<TrackItem>,
     activeTrackId: String?,
     likedIds: Set<String>,
+    downloadStates: Map<String, DownloadState>,
+    bottomPadding: Dp,
     onToggleLike: (String) -> Unit,
+    onDownloadClick: (TrackItem) -> Unit,
+    onDownloadAll: () -> Unit,
+    onCancelAllDownloads: () -> Unit,
     onBack: () -> Unit,
     onPlayTrack: (Int) -> Unit,
 ) {
+    val isLikedMusic = collectionId == "LM" || collectionId == "VLLM" || title.equals("Liked Music", ignoreCase = true)
+    val anyDownloading = tracks.any {
+        val s = downloadStates[it.id]
+        s is DownloadState.Queued || s is DownloadState.Downloading
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -1265,25 +1450,50 @@ private fun CollectionScreen(
                 Text(title, style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             if (tracks.isNotEmpty()) {
-                Surface(
-                    color = ArkPrimary,
-                    shape = RoundedCornerShape(999.dp),
-                    modifier = Modifier
-                        .height(40.dp)
-                        .clickable { onPlayTrack(0) },
-                ) {
-                    Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 16.dp)) {
-                        Text("Play all", style = MaterialTheme.typography.labelLarge, color = ArkOnPrimary)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (isLikedMusic) {
+                        Surface(
+                            color = ArkSurfaceHigh,
+                            shape = RoundedCornerShape(999.dp),
+                            border = BorderStroke(1.dp, ArkOutlineVariant),
+                            modifier = Modifier
+                                .height(40.dp)
+                                .clickable(onClick = if (anyDownloading) onCancelAllDownloads else onDownloadAll),
+                        ) {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 14.dp)) {
+                                Text(
+                                    text = if (anyDownloading) "Cancel all" else "Download all",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = ArkText,
+                                )
+                            }
+                        }
+                    }
+                    Surface(
+                        color = ArkPrimary,
+                        shape = RoundedCornerShape(999.dp),
+                        modifier = Modifier
+                            .height(40.dp)
+                            .clickable { onPlayTrack(0) },
+                    ) {
+                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 16.dp)) {
+                            Text("Play all", style = MaterialTheme.typography.labelLarge, color = ArkOnPrimary)
+                        }
                     }
                 }
             }
         }
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        LazyColumn(
+            contentPadding = PaddingValues(bottom = bottomPadding),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
             itemsIndexed(tracks) { idx, track ->
                 TrackRow(
                     track = track,
                     isActive = track.id == activeTrackId,
                     isLiked = track.id in likedIds,
+                    downloadState = if (isLikedMusic) (downloadStates[track.id] ?: DownloadState.NotDownloaded) else null,
+                    onDownloadClick = if (isLikedMusic) ({ onDownloadClick(track) }) else null,
                     onToggleLike = { onToggleLike(track.id) },
                     onClick = { onPlayTrack(idx) },
                 )
@@ -1298,6 +1508,8 @@ private fun TrackRow(
     rank: Int? = null,
     isActive: Boolean = false,
     isLiked: Boolean = false,
+    downloadState: DownloadState? = null,
+    onDownloadClick: (() -> Unit)? = null,
     onToggleLike: () -> Unit,
     onClick: () -> Unit,
 ) {
@@ -1358,6 +1570,44 @@ private fun TrackRow(
                 track.durationSecs?.let { "%d:%02d".format(it / 60, it % 60) },
             ).joinToString(" · ")
             Text(meta, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        if (downloadState != null && onDownloadClick != null) {
+            IconButton(onClick = onDownloadClick, modifier = Modifier.size(48.dp)) {
+                when (downloadState) {
+                    is DownloadState.Queued -> CircularProgressIndicator(
+                        modifier = Modifier.size(20.dp),
+                        strokeWidth = 2.dp,
+                        color = accent,
+                    )
+                    is DownloadState.Downloading -> Box(contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(
+                            progress = { downloadState.progress },
+                            modifier = Modifier.size(24.dp),
+                            strokeWidth = 2.5.dp,
+                            color = accent,
+                            trackColor = ArkSurfaceHighest,
+                        )
+                        Icon(
+                            Icons.Rounded.Close,
+                            contentDescription = "Cancel download",
+                            tint = ArkText,
+                            modifier = Modifier.size(12.dp),
+                        )
+                    }
+                    is DownloadState.Downloaded -> Icon(
+                        Icons.Rounded.CheckCircle,
+                        contentDescription = "Downloaded",
+                        tint = accent,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    is DownloadState.Failed, is DownloadState.NotDownloaded -> Icon(
+                        Icons.Rounded.DownloadForOffline,
+                        contentDescription = "Download",
+                        tint = ArkTextDim,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
         }
         IconButton(onClick = onToggleLike, modifier = Modifier.size(48.dp)) {
             Icon(

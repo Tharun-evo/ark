@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.Bitmap
 import android.graphics.BitmapShader
+import android.graphics.RenderEffect as AndroidRenderEffect
 import android.graphics.RuntimeShader
 import android.graphics.Shader
 import android.graphics.drawable.BitmapDrawable
@@ -16,20 +17,35 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ShaderBrush
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.asComposeRenderEffect
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.layer.GraphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -50,6 +66,8 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 
 val LocalArkAccent = compositionLocalOf { ArkPrimary }
+val LocalBackdropLayer = compositionLocalOf<GraphicsLayer?> { null }
+val LocalBackdropOrigin = compositionLocalOf { Offset.Zero }
 
 private const val ART_SIZE = 64
 private const val TINT = 0.45f
@@ -222,7 +240,10 @@ fun ArkBackdropBackground(
         val scale = if (isPlayerOverlay) 1.20f else 1.12f
         val intensity = if (isPlayerOverlay) 1.0f else 0.9f
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        val agslReady = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+        var agslFailed by remember { mutableStateOf(false) }
+
+        if (agslReady && !agslFailed) {
             AgslKawarpLayer(
                 bitmapA = cur?.bitmap ?: prev!!.bitmap,
                 bitmapB = prev?.bitmap ?: cur!!.bitmap,
@@ -233,6 +254,7 @@ fun ArkBackdropBackground(
                 saturation = saturation,
                 dimA = if (cur != null) dimA else 0f,
                 dimB = if (cur != null) dimB else dimB,
+                onShaderError = { agslFailed = true },
                 modifier = Modifier.fillMaxSize(),
             )
         } else {
@@ -276,9 +298,14 @@ private fun AgslKawarpLayer(
     saturation: Float,
     dimA: Float,
     dimB: Float,
+    onShaderError: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val shader = remember { RuntimeShader(KAWARP_AGSL) }
+    val shader = remember {
+        runCatching { RuntimeShader(KAWARP_AGSL) }
+            .onFailure { onShaderError() }
+            .getOrNull()
+    } ?: return
     val shaderA = remember(bitmapA) {
         BitmapShader(bitmapA, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
     }
@@ -287,20 +314,25 @@ private fun AgslKawarpLayer(
     }
 
     Canvas(modifier = modifier) {
-        shader.setInputShader("u_a", shaderA)
-        shader.setInputShader("u_b", shaderB)
-        shader.setFloatUniform("u_blend", blend.coerceIn(0f, 1f))
-        shader.setFloatUniform("u_time", time)
-        shader.setFloatUniform("u_intensity", intensity)
-        shader.setFloatUniform("u_scale", scale)
-        shader.setFloatUniform("u_saturation", saturation)
-        shader.setFloatUniform("u_dim", dimA)
-        shader.setFloatUniform("u_dim_b", dimB)
-        shader.setFloatUniform("u_contrast", 1.0f)
-        shader.setFloatUniform("u_dither", 0.006f)
-        shader.setFloatUniform("u_art_size", ART_SIZE.toFloat())
-        shader.setFloatUniform("u_resolution", size.width.coerceAtLeast(1f), size.height.coerceAtLeast(1f))
-        drawRect(brush = ShaderBrush(shader))
+        runCatching {
+            shader.setInputShader("u_a", shaderA)
+            shader.setInputShader("u_b", shaderB)
+            shader.setFloatUniform("u_blend", blend.coerceIn(0f, 1f))
+            shader.setFloatUniform("u_time", time)
+            shader.setFloatUniform("u_intensity", intensity)
+            shader.setFloatUniform("u_scale", scale)
+            shader.setFloatUniform("u_saturation", saturation)
+            shader.setFloatUniform("u_dim", dimA)
+            shader.setFloatUniform("u_dim_b", dimB)
+            shader.setFloatUniform("u_contrast", 1.05f)
+            shader.setFloatUniform("u_dither", 0.006f)
+            shader.setFloatUniform("u_rotate", time * 0.14f)
+            shader.setFloatUniform("u_art_size", ART_SIZE.toFloat())
+            shader.setFloatUniform("u_resolution", size.width.coerceAtLeast(1f), size.height.coerceAtLeast(1f))
+            drawRect(brush = ShaderBrush(shader))
+        }.onFailure {
+            onShaderError()
+        }
     }
 }
 
@@ -402,8 +434,8 @@ private fun processCoverBitmap(src: Bitmap): ArkArt {
     }
 
     var blurred = px
-    repeat(3) {
-        blurred = boxBlur(blurred, ART_SIZE, 6)
+    repeat(2) {
+        blurred = boxBlur(blurred, ART_SIZE, 4)
     }
 
     val outPixels = IntArray(count)
@@ -601,6 +633,7 @@ uniform float u_dim;
 uniform float u_dim_b;
 uniform float u_contrast;
 uniform float u_dither;
+uniform float u_rotate;
 uniform float u_art_size;
 uniform float2 u_resolution;
 
@@ -645,26 +678,103 @@ half3 grade(half3 color, float vignette) {
     return half3(c);
 }
 
+float2 rotateUv(float2 uv, float angle) {
+    float s = sin(angle);
+    float k = cos(angle);
+    float2 d = uv - 0.5;
+    return float2(k * d.x + s * d.y, -s * d.x + k * d.y) + 0.5;
+}
+
+float4 layeredCoords(float2 v_uv, float2 warp) {
+    float2 uv1 = rotateUv((v_uv - 0.5) / u_scale + 0.5, u_rotate);
+    float2 drift1 = float2(sin(u_time * 0.23) * 0.05, cos(u_time * 0.19) * 0.05);
+    float2 w1 = clamp(uv1 + drift1 + warp, 0.0, 1.0) * u_art_size;
+
+    float2 uv2 = rotateUv((v_uv - 0.5) / (u_scale * 0.92) + 0.5, -u_rotate * 0.72 + 1.1);
+    float2 drift2 = float2(cos(u_time * 0.17) * 0.06, -sin(u_time * 0.21) * 0.06);
+    float2 w2 = clamp(uv2 + drift2 - warp * 0.65, 0.0, 1.0) * u_art_size;
+
+    return float4(w1, w2);
+}
+
 half4 main(float2 fragCoord) {
     float2 v_uv = fragCoord / u_resolution;
     float2 uv = (v_uv - 0.5) / u_scale + 0.5;
     float2 warp = float2(0.0);
     if (u_intensity != 0.0) {
-        float t = u_time * 0.05;
-        float centerWeight = 1.0 - smoothstep(0.0, 0.7, length(uv - 0.5));
-        float n1 = snoise(uv * 0.35 + float2(t, t * 0.7));
-        float n2 = snoise(uv * 0.35 + float2(-t * 0.8, t * 0.5) + float2(50.0, 50.0));
-        float n3 = snoise(uv * 0.9 + float2(t * 1.2, -t) + float2(100.0, 0.0));
-        float n4 = snoise(uv * 0.9 + float2(-t, t * 1.1) + float2(0.0, 100.0));
-        warp = float2(n1 * 0.65 + n3 * 0.35, n2 * 0.65 + n4 * 0.35) * centerWeight * u_intensity;
+        float t = u_time * 0.22;
+        float centerWeight = 1.0 - smoothstep(0.0, 0.78, length(uv - 0.5));
+        float n1 = snoise(uv * 0.45 + float2(t, t * 0.7));
+        float n2 = snoise(uv * 0.45 + float2(-t * 0.8, t * 0.5) + float2(50.0, 50.0));
+        float n3 = snoise(uv * 1.05 + float2(t * 1.2, -t) + float2(100.0, 0.0));
+        float n4 = snoise(uv * 1.05 + float2(-t, t * 1.1) + float2(0.0, 100.0));
+        warp = float2(n1 * 0.65 + n3 * 0.35, n2 * 0.65 + n4 * 0.35) * centerWeight * (u_intensity * 0.28);
     }
-    float2 w = clamp(uv + warp, 0.0, 1.0) * u_art_size;
+    float4 coords = layeredCoords(v_uv, warp);
+    float2 w1 = coords.xy;
+    float2 w2 = coords.zw;
     float2 c = v_uv - 0.5;
     float vignette = 1.0 - dot(c, c) * 0.3;
-    half3 colA = grade(u_a.eval(w).rgb, vignette) * half(u_dim);
-    half3 colB = grade(u_b.eval(w).rgb, vignette) * half(u_dim_b);
+    half3 colA = mix(grade(u_a.eval(w1).rgb, vignette), grade(u_a.eval(w2).rgb, vignette), half(0.42)) * half(u_dim);
+    half3 colB = mix(grade(u_b.eval(w1).rgb, vignette), grade(u_b.eval(w2).rgb, vignette), half(0.42)) * half(u_dim_b);
     float3 color = float3(mix(colB, colA, half(u_blend)));
     color += (hash(float3(floor(fragCoord), floor(u_time * 30.0))) - 0.5) * u_dither;
     return half4(half3(clamp(color, 0.0, 1.0)), 1.0);
 }
 """
+
+@Composable
+fun FrostedGlassBox(
+    shape: Shape,
+    modifier: Modifier = Modifier,
+    blurRadiusDp: Float = 24f,
+    content: @Composable BoxScope.() -> Unit,
+) {
+    val backdropLayer = LocalBackdropLayer.current
+    val backdropOrigin = LocalBackdropOrigin.current
+    val accent = LocalArkAccent.current
+    val blurPx = with(LocalDensity.current) { blurRadiusDp.dp.toPx() }
+    var myOrigin by remember { mutableStateOf(Offset.Zero) }
+    val supportsBlur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && backdropLayer != null
+    val tintColor = lerp(Color(0xFF14121A), accent, 0.16f).copy(
+        alpha = if (supportsBlur) 0.56f else 0.90f,
+    )
+
+    Box(
+        modifier = modifier
+            .clip(shape)
+            .onGloballyPositioned { coords ->
+                myOrigin = coords.positionInRoot()
+            },
+    ) {
+        if (supportsBlur) {
+            val rel = myOrigin - backdropOrigin
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .graphicsLayer {
+                        renderEffect = AndroidRenderEffect
+                            .createBlurEffect(blurPx, blurPx, Shader.TileMode.CLAMP)
+                            .asComposeRenderEffect()
+                    }
+                    .drawBehind {
+                        translate(-rel.x, -rel.y) {
+                            drawLayer(backdropLayer)
+                        }
+                    },
+            )
+        }
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .background(tintColor)
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(Color.White.copy(alpha = 0.14f), Color.Transparent, Color.Transparent),
+                    ),
+                )
+                .border(BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)), shape),
+        )
+        content()
+    }
+}

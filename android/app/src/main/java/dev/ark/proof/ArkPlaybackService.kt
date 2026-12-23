@@ -12,6 +12,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -66,8 +67,10 @@ class ArkPlaybackService : MediaSessionService() {
             .setUserAgent("Ark-Android/0.1")
             .setAllowCrossProtocolRedirects(true)
 
+        val dataSourceFactory = DefaultDataSource.Factory(this, httpFactory)
+
         exoPlayer = ExoPlayer.Builder(this)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(httpFactory))
+            .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
             .setAudioAttributes(
                 AudioAttributes.Builder()
                     .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
@@ -145,9 +148,25 @@ class ArkPlaybackService : MediaSessionService() {
         if (index !in queue.indices) return
         queueIndex = index
         val track = queue[index]
+        resolveJob?.cancel()
+
+        val localFile = DownloadStore.localAudioFile(this, track.id)
+        if (localFile != null) {
+            val coverUri = DownloadStore.localCoverFile(this, track.id)?.let { Uri.fromFile(it).toString() }
+            val offlineTrack = if (coverUri != null) {
+                track.copy(thumbnailUrl = coverUri, hiResThumbnailUrl = coverUri)
+            } else {
+                track
+            }
+            exoPlayer.setMediaItem(buildMediaItem(offlineTrack, Uri.fromFile(localFile).toString()))
+            exoPlayer.prepare()
+            exoPlayer.play()
+            updateUiState(null)
+            return
+        }
+
         updateUiState("Loading ${track.title}...")
 
-        resolveJob?.cancel()
         resolveJob = serviceScope.launch {
             val res = withContext(Dispatchers.IO) { ArkBridge.resolveStream(track.id) }
             runCatching {

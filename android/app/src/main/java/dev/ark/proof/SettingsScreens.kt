@@ -17,6 +17,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -77,6 +78,8 @@ private fun SettingsHub(
     onOpenAccount: () -> Unit,
     onOpenAbout: () -> Unit,
 ) {
+    val context = LocalContext.current
+    val wifiOnly by DownloadStore.wifiOnly.collectAsState()
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -112,6 +115,26 @@ private fun SettingsHub(
                             Text("Google session & sign out", style = MaterialTheme.typography.bodySmall)
                         }
                         Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = ArkTextDim)
+                    }
+                    HorizontalDivider(color = ArkOutlineVariant.copy(alpha = 0.4f))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 64.dp)
+                            .clickable { DownloadStore.setWifiOnly(context, !wifiOnly) }
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        Icon(Icons.Rounded.Wifi, contentDescription = null, tint = ArkPrimary)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Wi-Fi only downloads", style = MaterialTheme.typography.titleMedium)
+                            Text("Download songs only when connected to Wi-Fi", style = MaterialTheme.typography.bodySmall)
+                        }
+                        Switch(
+                            checked = wifiOnly,
+                            onCheckedChange = { DownloadStore.setWifiOnly(context, it) },
+                        )
                     }
                     HorizontalDivider(color = ArkOutlineVariant.copy(alpha = 0.4f))
                     Row(

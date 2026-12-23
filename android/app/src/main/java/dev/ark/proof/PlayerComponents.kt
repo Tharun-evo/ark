@@ -43,10 +43,8 @@ fun MiniPlayerBar(
     val progress = if (durationMs > 0L) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
     val accent = LocalArkAccent.current
 
-    Surface(
-        color = MiniDockBg,
+    FrostedGlassBox(
         shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(1.dp, ArkOutlineVariant.copy(alpha = 0.5f)),
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp, vertical = 6.dp)
