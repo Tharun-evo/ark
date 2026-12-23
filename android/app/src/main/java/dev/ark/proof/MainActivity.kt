@@ -14,6 +14,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -755,8 +756,12 @@ private fun ArkApp(initialSignedIn: Boolean) {
                                     modifier = Modifier
                                         .weight(1f)
                                         .heightIn(min = 48.dp)
-                                        .clickable {
+                                        .clickable(
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            indication = null,
+                                        ) {
                                             openCollectionTitle = null
+                                            openCollectionId = null
                                             activeTab = tab
                                         }
                                         .padding(vertical = 4.dp),
@@ -773,6 +778,7 @@ private fun ArkApp(initialSignedIn: Boolean) {
                                     Text(
                                         text = tab.label,
                                         style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                                         color = if (selected) ArkText else ArkTextDim,
                                     )
                                 }
@@ -1245,6 +1251,9 @@ private fun SearchScreen(
     var query by remember { mutableStateOf("") }
     var tracks by remember { mutableStateOf<List<TrackItem>>(emptyList()) }
     var status by remember { mutableStateOf<String?>(null) }
+    var isSearching by remember { mutableStateOf(false) }
+    var searchSeq by remember { mutableIntStateOf(0) }
+    val accent = LocalArkAccent.current
 
     fun saveRecent(q: String) {
         val next = (listOf(q) + recent.filter { !it.equals(q, ignoreCase = true) }).take(8)
@@ -1258,24 +1267,40 @@ private fun SearchScreen(
         prefs.edit().putString("recent", next.joinToString("\n")).apply()
     }
 
-    fun runSearch(raw: String) {
-        val q = raw.trim()
-        if (q.isEmpty()) return
-        query = q
-        saveRecent(q)
-        status = "Searching..."
-        scope.launch {
-            val res = withContext(Dispatchers.IO) { ArkBridge.searchSongs(q) }
-            runCatching {
-                if (res.trimStart().startsWith("{")) {
-                    status = JSONObject(res).optString("error", res)
-                    tracks = emptyList()
-                } else {
-                    tracks = parseTracks(JSONArray(res))
-                    status = if (tracks.isEmpty()) "No songs found" else null
-                }
-            }.onFailure { status = it.message }
+    suspend fun executeSearch(q: String) {
+        val seq = ++searchSeq
+        isSearching = true
+        status = null
+        val res = withContext(Dispatchers.IO) { ArkBridge.searchSongs(q) }
+        if (seq != searchSeq) return
+        isSearching = false
+        runCatching {
+            if (res.trimStart().startsWith("{")) {
+                status = JSONObject(res).optString("error", res)
+                tracks = emptyList()
+            } else {
+                tracks = parseTracks(JSONArray(res))
+                status = if (tracks.isEmpty()) "No songs found" else null
+            }
+        }.onFailure { status = it.message }
+    }
+
+    LaunchedEffect(query) {
+        val q = query.trim()
+        if (q.isEmpty()) {
+            searchSeq++
+            isSearching = false
+            tracks = emptyList()
+            status = null
+            return@LaunchedEffect
         }
+        if (q.length < 2) {
+            searchSeq++
+            isSearching = false
+            return@LaunchedEffect
+        }
+        delay(300)
+        executeSearch(q)
     }
 
     Column(
@@ -1320,10 +1345,27 @@ private fun SearchScreen(
                             onValueChange = { query = it },
                             singleLine = true,
                             textStyle = MaterialTheme.typography.bodyMedium.copy(color = ArkText),
-                            cursorBrush = SolidColor(ArkPrimary),
+                            cursorBrush = SolidColor(accent),
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                            keyboardActions = KeyboardActions(onSearch = { runSearch(query) }),
+                            keyboardActions = KeyboardActions(
+                                onSearch = {
+                                    val q = query.trim()
+                                    if (q.isNotEmpty()) {
+                                        saveRecent(q)
+                                        scope.launch { executeSearch(q) }
+                                    }
+                                },
+                            ),
                             modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    if (isSearching) {
+                        CircularProgressIndicator(
+                            modifier = Modifier
+                                .padding(end = 6.dp)
+                                .size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = accent,
                         )
                     }
                     if (query.isNotEmpty()) {
@@ -1335,17 +1377,21 @@ private fun SearchScreen(
             }
         }
 
-        status?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = ArkPrimary) }
+        status?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = accent) }
 
         LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            if (tracks.isEmpty() && recent.isNotEmpty()) {
+            if (query.trim().isEmpty() && recent.isNotEmpty()) {
                 item { Text("Recent searches", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(vertical = 4.dp)) }
                 items(recent) { item ->
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 48.dp)
-                            .clickable { runSearch(item) }
+                            .clickable {
+                                query = item
+                                saveRecent(item)
+                                scope.launch { executeSearch(item) }
+                            }
                             .padding(horizontal = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -1366,7 +1412,11 @@ private fun SearchScreen(
                         isActive = track.id == activeTrackId,
                         isLiked = track.id in likedIds,
                         onToggleLike = { onToggleLike(track.id) },
-                        onClick = { onPlayTrack(tracks, idx) },
+                        onClick = {
+                            val q = query.trim()
+                            if (q.isNotEmpty()) saveRecent(q)
+                            onPlayTrack(tracks, idx)
+                        },
                     )
                 }
             }
