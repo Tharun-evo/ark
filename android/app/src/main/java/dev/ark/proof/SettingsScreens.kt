@@ -275,7 +275,7 @@ private fun AboutSettingsScreen(onBack: () -> Unit) {
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text("Ark, built by Tharun", style = MaterialTheme.typography.titleMedium)
+                                Text("Ark, built by Tharun & Mohith", style = MaterialTheme.typography.titleMedium)
                                 Text("Based on Aeri by grapedjuice, GPL-3.0 · v1.0.0", style = MaterialTheme.typography.bodySmall)
                             }
                             OutlinedButton(
@@ -323,7 +323,7 @@ private fun AboutSettingsScreen(onBack: () -> Unit) {
                         modifier = Modifier.size(44.dp),
                     )
                     Text("Ark", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    Text("Built by Tharun · GPL-3.0", style = MaterialTheme.typography.bodySmall)
+                    Text("Built by Tharun & Mohith · GPL-3.0", style = MaterialTheme.typography.bodySmall)
                 }
             }
         }
