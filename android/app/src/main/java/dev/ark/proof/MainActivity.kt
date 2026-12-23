@@ -324,179 +324,167 @@ private fun ArkApp(initialSignedIn: Boolean) {
         return
     }
 
-    if (showSettings) {
-        SettingsScreen(
-            onBack = { showSettings = false },
-            onSignOut = {
-                controller?.sendCustomCommand(SessionCommand(ArkPlaybackService.CMD_CLEAR_QUEUE, Bundle.EMPTY), Bundle.EMPTY)
-                AuthStore.clear(context)
-                ArkBridge.setCookie("")
-                signedIn = false
-                showSettings = false
-                overlay = PlayerOverlay.None
-            },
-        )
-        return
-    }
+    val backdropState = rememberArkBackdropState(
+        coverUrl = currentTrack?.hiResThumbnailUrl ?: currentTrack?.thumbnailUrl,
+    )
 
-    if (currentTrack != null && overlay != PlayerOverlay.None) {
-        when (overlay) {
-            PlayerOverlay.Full -> {
-                FullPlayerScreen(
-                    track = currentTrack,
-                    sourceTitle = playbackState.sourceTitle,
-                    isPlaying = isPlaying,
-                    isLiked = currentTrack.id in likedIds,
-                    positionMs = positionMs,
-                    durationMs = durationMs,
-                    shuffleEnabled = shuffleEnabled,
-                    repeatMode = repeatMode,
-                    onClose = { overlay = PlayerOverlay.None },
-                    onToggleLike = { toggleLike(currentTrack.id) },
-                    onOpenQueue = { overlay = PlayerOverlay.Queue },
-                    onOpenLyrics = { overlay = PlayerOverlay.Lyrics },
-                    onTogglePlay = {
-                        val c = controller ?: return@FullPlayerScreen
-                        if (c.isPlaying) c.pause() else c.play()
-                    },
-                    onPrevious = { controller?.seekToPrevious() },
-                    onNext = { controller?.seekToNext() },
-                    onSeek = { controller?.seekTo(it) },
-                    onToggleShuffle = {
-                        val next = !shuffleEnabled
-                        shuffleEnabled = next
-                        controller?.setShuffleModeEnabled(next)
-                    },
-                    onCycleRepeat = {
-                        val next = when (repeatMode) {
-                            Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
-                            Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
-                            else -> Player.REPEAT_MODE_OFF
-                        }
-                        repeatMode = next
-                        controller?.setRepeatMode(next)
-                    },
-                )
-                return
-            }
-            PlayerOverlay.Lyrics -> {
-                LyricsScreen(
-                    track = currentTrack,
-                    lyricsState = lyricsState,
-                    isPlaying = isPlaying,
-                    positionMs = positionMs,
-                    durationMs = durationMs,
-                    onBack = { overlay = PlayerOverlay.Full },
-                    onSeek = { controller?.seekTo(it) },
-                    onTogglePlay = {
-                        val c = controller ?: return@LyricsScreen
-                        if (c.isPlaying) c.pause() else c.play()
-                    },
-                    onPrevious = { controller?.seekToPrevious() },
-                    onNext = { controller?.seekToNext() },
-                )
-                return
-            }
-            PlayerOverlay.Queue -> {
-                QueueScreen(
-                    queue = queue,
-                    queueIndex = queueIndex,
-                    onBack = { overlay = PlayerOverlay.Full },
-                    onClear = {
-                        controller?.sendCustomCommand(SessionCommand(ArkPlaybackService.CMD_CLEAR_QUEUE, Bundle.EMPTY), Bundle.EMPTY)
-                        overlay = PlayerOverlay.None
-                    },
-                    onShuffle = {
-                        val next = !shuffleEnabled
-                        shuffleEnabled = next
-                        controller?.setShuffleModeEnabled(next)
-                    },
-                    onSelectIndex = { idx ->
-                        val args = Bundle().apply { putInt(ArkPlaybackService.ARG_INDEX, idx) }
-                        controller?.sendCustomCommand(SessionCommand(ArkPlaybackService.CMD_JUMP_TO, Bundle.EMPTY), args)
-                    },
-                )
-                return
-            }
-            PlayerOverlay.None -> {}
+    CompositionLocalProvider(LocalArkAccent provides backdropState.accentColor) {
+        if (showSettings) {
+            SettingsScreen(
+                onBack = { showSettings = false },
+                onSignOut = {
+                    controller?.sendCustomCommand(SessionCommand(ArkPlaybackService.CMD_CLEAR_QUEUE, Bundle.EMPTY), Bundle.EMPTY)
+                    AuthStore.clear(context)
+                    ArkBridge.setCookie("")
+                    signedIn = false
+                    showSettings = false
+                    overlay = PlayerOverlay.None
+                },
+            )
+            return@CompositionLocalProvider
         }
-    }
 
-    if (showSearch) {
-        SearchScreen(
-            activeTrackId = currentTrack?.id,
-            likedIds = likedIds,
-            onToggleLike = ::toggleLike,
-            onBack = { showSearch = false },
-            onPlayTrack = { list, idx -> playAt(list, idx, "Search") },
-        )
-        return
-    }
+        val isPlayerOverlay = currentTrack != null && overlay != PlayerOverlay.None
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(ArkBg),
-    ) {
-        // Purple top ambient glow (matching Stitch .ark-orb-1 / .ark-orb-2)
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(340.dp)
-                .background(
-                    Brush.verticalGradient(
-                        colors = listOf(Color(0x8A4E3396), Color(0x403A2575), Color.Transparent),
-                    ),
-                ),
-        )
+        Box(modifier = Modifier.fillMaxSize()) {
+            ArkBackdropBackground(
+                state = backdropState,
+                isPlayerOverlay = isPlayerOverlay,
+                modifier = Modifier.fillMaxSize(),
+            )
 
-        Scaffold(
-            containerColor = Color.Transparent,
-            contentWindowInsets = WindowInsets(0, 0, 0, 0),
-            topBar = {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .statusBarsPadding()
-                        .padding(start = 16.dp, end = 8.dp, top = 10.dp, bottom = 6.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Image(
-                            painter = painterResource(R.drawable.ark_logo),
-                            contentDescription = "Ark logo",
-                            modifier = Modifier.size(28.dp),
-                        )
-                        Text("Ark", style = MaterialTheme.typography.titleLarge)
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(onClick = { showSearch = true }, modifier = Modifier.size(48.dp)) {
-                            Icon(Icons.Rounded.Search, contentDescription = "Search", tint = ArkText)
-                        }
-                        IconButton(onClick = { showSettings = true }, modifier = Modifier.size(48.dp)) {
-                            Icon(Icons.Rounded.Settings, contentDescription = "Settings", tint = ArkText)
-                        }
-                    }
+            if (isPlayerOverlay && currentTrack != null) {
+                when (overlay) {
+                    PlayerOverlay.Full -> FullPlayerScreen(
+                        track = currentTrack,
+                        sourceTitle = playbackState.sourceTitle,
+                        isPlaying = isPlaying,
+                        isLiked = currentTrack.id in likedIds,
+                        positionMs = positionMs,
+                        durationMs = durationMs,
+                        shuffleEnabled = shuffleEnabled,
+                        repeatMode = repeatMode,
+                        onClose = { overlay = PlayerOverlay.None },
+                        onToggleLike = { toggleLike(currentTrack.id) },
+                        onOpenQueue = { overlay = PlayerOverlay.Queue },
+                        onOpenLyrics = { overlay = PlayerOverlay.Lyrics },
+                        onTogglePlay = {
+                            val c = controller ?: return@FullPlayerScreen
+                            if (c.isPlaying) c.pause() else c.play()
+                        },
+                        onPrevious = { controller?.seekToPrevious() },
+                        onNext = { controller?.seekToNext() },
+                        onSeek = { controller?.seekTo(it) },
+                        onToggleShuffle = {
+                            val next = !shuffleEnabled
+                            shuffleEnabled = next
+                            controller?.setShuffleModeEnabled(next)
+                        },
+                        onCycleRepeat = {
+                            val next = when (repeatMode) {
+                                Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
+                                Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
+                                else -> Player.REPEAT_MODE_OFF
+                            }
+                            repeatMode = next
+                            controller?.setRepeatMode(next)
+                        },
+                    )
+                    PlayerOverlay.Lyrics -> LyricsScreen(
+                        track = currentTrack,
+                        lyricsState = lyricsState,
+                        isPlaying = isPlaying,
+                        positionMs = positionMs,
+                        durationMs = durationMs,
+                        onBack = { overlay = PlayerOverlay.Full },
+                        onSeek = { controller?.seekTo(it) },
+                        onTogglePlay = {
+                            val c = controller ?: return@LyricsScreen
+                            if (c.isPlaying) c.pause() else c.play()
+                        },
+                        onPrevious = { controller?.seekToPrevious() },
+                        onNext = { controller?.seekToNext() },
+                    )
+                    PlayerOverlay.Queue -> QueueScreen(
+                        queue = queue,
+                        queueIndex = queueIndex,
+                        onBack = { overlay = PlayerOverlay.Full },
+                        onClear = {
+                            controller?.sendCustomCommand(SessionCommand(ArkPlaybackService.CMD_CLEAR_QUEUE, Bundle.EMPTY), Bundle.EMPTY)
+                            overlay = PlayerOverlay.None
+                        },
+                        onShuffle = {
+                            val next = !shuffleEnabled
+                            shuffleEnabled = next
+                            controller?.setShuffleModeEnabled(next)
+                        },
+                        onSelectIndex = { idx ->
+                            val args = Bundle().apply { putInt(ArkPlaybackService.ARG_INDEX, idx) }
+                            controller?.sendCustomCommand(SessionCommand(ArkPlaybackService.CMD_JUMP_TO, Bundle.EMPTY), args)
+                        },
+                    )
+                    PlayerOverlay.None -> {}
                 }
-            },
-            bottomBar = {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(ArkSurfaceLowest)
-                        .navigationBarsPadding(),
-                ) {
-                    statusText?.let { msg ->
-                        Text(
-                            text = msg,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = ArkPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-                        )
-                    }
+            } else if (showSearch) {
+                SearchScreen(
+                    activeTrackId = currentTrack?.id,
+                    likedIds = likedIds,
+                    onToggleLike = ::toggleLike,
+                    onBack = { showSearch = false },
+                    onPlayTrack = { list, idx -> playAt(list, idx, "Search") },
+                )
+            } else {
+                Scaffold(
+                    containerColor = Color.Transparent,
+                    contentWindowInsets = WindowInsets(0, 0, 0, 0),
+                    topBar = {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .statusBarsPadding()
+                                .padding(start = 16.dp, end = 8.dp, top = 10.dp, bottom = 6.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Image(
+                                    painter = painterResource(R.drawable.ark_logo),
+                                    contentDescription = "Ark logo",
+                                    modifier = Modifier.size(28.dp),
+                                )
+                                Text("Ark", style = MaterialTheme.typography.titleLarge)
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                IconButton(onClick = { showSearch = true }, modifier = Modifier.size(48.dp)) {
+                                    Icon(Icons.Rounded.Search, contentDescription = "Search", tint = ArkText)
+                                }
+                                IconButton(onClick = { showSettings = true }, modifier = Modifier.size(48.dp)) {
+                                    Icon(Icons.Rounded.Settings, contentDescription = "Settings", tint = ArkText)
+                                }
+                            }
+                        }
+                    },
+                    bottomBar = {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(
+                                    ArkSurfaceLowest.copy(
+                                        alpha = if (backdropState.currentArt != null) 0.72f else 1f,
+                                    ),
+                                )
+                                .navigationBarsPadding(),
+                        ) {
+                            statusText?.let { msg ->
+                                Text(
+                                    text = msg,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = backdropState.accentColor,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                                )
+                            }
                     if (currentTrack != null) {
                         MiniPlayerBar(
                             track = currentTrack,
@@ -658,6 +646,8 @@ private fun ArkApp(initialSignedIn: Boolean) {
                         )
                     }
                 }
+            }
+        }
             }
         }
     }
@@ -1087,7 +1077,7 @@ private fun SearchScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(ArkBg)
+            .background(Color.Transparent)
             .statusBarsPadding()
             .navigationBarsPadding()
             .padding(horizontal = 16.dp, vertical = 10.dp),
@@ -1311,6 +1301,7 @@ private fun TrackRow(
     onToggleLike: () -> Unit,
     onClick: () -> Unit,
 ) {
+    val accent = LocalArkAccent.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1355,7 +1346,13 @@ private fun TrackRow(
             }
         }
         Column(modifier = Modifier.weight(1f)) {
-            Text(track.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                text = track.title,
+                style = MaterialTheme.typography.titleMedium,
+                color = if (isActive) accent else ArkText,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
             val meta = listOfNotNull(
                 track.artist.takeIf { it.isNotBlank() },
                 track.durationSecs?.let { "%d:%02d".format(it / 60, it % 60) },
@@ -1366,7 +1363,7 @@ private fun TrackRow(
             Icon(
                 imageVector = if (isLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
                 contentDescription = if (isLiked) "Unlike" else "Like",
-                tint = if (isLiked) ArkPrimary else ArkTextDim,
+                tint = if (isLiked) accent else ArkTextDim,
                 modifier = Modifier.size(20.dp),
             )
         }

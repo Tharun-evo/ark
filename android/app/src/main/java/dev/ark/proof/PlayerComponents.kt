@@ -41,6 +41,7 @@ fun MiniPlayerBar(
     onOpenFull: () -> Unit,
 ) {
     val progress = if (durationMs > 0L) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
+    val accent = LocalArkAccent.current
 
     Surface(
         color = MiniDockBg,
@@ -72,6 +73,7 @@ fun MiniPlayerBar(
                     Text(
                         text = track.title,
                         style = MaterialTheme.typography.titleMedium,
+                        color = accent,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -89,7 +91,7 @@ fun MiniPlayerBar(
                     FilledIconButton(
                         onClick = onTogglePlay,
                         colors = IconButtonDefaults.filledIconButtonColors(
-                            containerColor = ArkPrimary,
+                            containerColor = accent,
                             contentColor = ArkOnPrimary,
                         ),
                         modifier = Modifier.size(44.dp),
@@ -109,7 +111,7 @@ fun MiniPlayerBar(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(3.dp),
-                color = ArkPrimary,
+                color = accent,
                 trackColor = ArkSurfaceHighest,
             )
         }
@@ -137,14 +139,11 @@ fun FullPlayerScreen(
     onToggleShuffle: () -> Unit,
     onCycleRepeat: () -> Unit,
 ) {
+    val accent = LocalArkAccent.current
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(Color(0xFF3A2575), Color(0xFF1F1638), ArkBg),
-                ),
-            )
+            .background(Color.Transparent)
             .statusBarsPadding()
             .navigationBarsPadding()
             .padding(horizontal = 16.dp, vertical = 12.dp),
@@ -203,6 +202,7 @@ fun FullPlayerScreen(
                     Text(
                         text = track.title,
                         style = MaterialTheme.typography.headlineSmall,
+                        color = accent,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -219,7 +219,7 @@ fun FullPlayerScreen(
                     Icon(
                         imageVector = if (isLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
                         contentDescription = if (isLiked) "Unlike" else "Like",
-                        tint = if (isLiked) ArkPrimary else ArkTextDim,
+                        tint = if (isLiked) accent else ArkTextDim,
                     )
                 }
             }
@@ -236,8 +236,8 @@ fun FullPlayerScreen(
                         draggingPos = null
                     },
                     colors = SliderDefaults.colors(
-                        thumbColor = ArkPrimary,
-                        activeTrackColor = ArkPrimary,
+                        thumbColor = accent,
+                        activeTrackColor = accent,
                         inactiveTrackColor = ArkSurfaceHighest,
                     ),
                 )
@@ -259,7 +259,7 @@ fun FullPlayerScreen(
                     Icon(
                         Icons.Rounded.Shuffle,
                         contentDescription = "Shuffle",
-                        tint = if (shuffleEnabled) ArkPrimary else ArkTextDim,
+                        tint = if (shuffleEnabled) accent else ArkTextDim,
                     )
                 }
                 IconButton(onClick = onPrevious, modifier = Modifier.size(48.dp)) {
@@ -268,7 +268,7 @@ fun FullPlayerScreen(
                 FilledIconButton(
                     onClick = onTogglePlay,
                     colors = IconButtonDefaults.filledIconButtonColors(
-                        containerColor = ArkPrimary,
+                        containerColor = accent,
                         contentColor = ArkOnPrimary,
                     ),
                     modifier = Modifier.size(64.dp),
@@ -284,7 +284,7 @@ fun FullPlayerScreen(
                 }
                 IconButton(onClick = onCycleRepeat, modifier = Modifier.size(48.dp)) {
                     val icon = if (repeatMode == Player.REPEAT_MODE_ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat
-                    val tint = if (repeatMode == Player.REPEAT_MODE_OFF) ArkTextDim else ArkPrimary
+                    val tint = if (repeatMode == Player.REPEAT_MODE_OFF) ArkTextDim else accent
                     Icon(icon, contentDescription = "Repeat", tint = tint)
                 }
             }
@@ -349,10 +349,11 @@ fun LyricsScreen(
     onPrevious: () -> Unit,
     onNext: () -> Unit,
 ) {
+    val accent = LocalArkAccent.current
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(Brush.verticalGradient(listOf(Color(0xFF3A2575), Color(0xFF1C1630), ArkBg)))
+            .background(Color.Transparent)
             .statusBarsPadding()
             .navigationBarsPadding(),
     ) {
@@ -375,7 +376,7 @@ fun LyricsScreen(
         Box(modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp)) {
             when {
                 lyricsState.loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(color = ArkPrimary)
+                    CircularProgressIndicator(color = accent)
                 }
                 lyricsState.lines.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text("No lyrics available", style = MaterialTheme.typography.bodyLarge, color = ArkTextDim)
@@ -449,10 +450,11 @@ fun QueueScreen(
     onSelectIndex: (Int) -> Unit,
 ) {
     val current = queue.getOrNull(queueIndex)
+    val accent = LocalArkAccent.current
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(ArkBg)
+            .background(Color.Transparent)
             .statusBarsPadding()
             .navigationBarsPadding()
             .padding(horizontal = 16.dp),
@@ -469,7 +471,7 @@ fun QueueScreen(
             }
             Text("Queue", style = MaterialTheme.typography.titleLarge)
             TextButton(onClick = onClear, modifier = Modifier.heightIn(min = 48.dp)) {
-                Text("Clear", color = ArkPrimary, style = MaterialTheme.typography.labelLarge)
+                Text("Clear", color = accent, style = MaterialTheme.typography.labelLarge)
             }
         }
 
@@ -495,7 +497,7 @@ fun QueueScreen(
                             .background(ArkSurface),
                     )
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(current.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(current.title, style = MaterialTheme.typography.titleMedium, color = accent, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(current.artist, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }

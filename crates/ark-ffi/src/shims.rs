@@ -187,7 +187,7 @@ pub mod model {
         {
             return format!("{}=w{px}-h{px}-l90-rj", &url[..i]);
         }
-        ytimg_max(url).unwrap_or_else(|| url.to_owned())
+        url.to_owned()
     }
 
     #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
