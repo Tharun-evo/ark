@@ -170,6 +170,8 @@ private fun ArkApp(initialSignedIn: Boolean) {
     val downloadedTracks by DownloadStore.downloadedTracks.collectAsState()
     val wifiOnly by DownloadStore.wifiOnly.collectAsState()
     val downloadStatus by DownloadStore.statusMessage.collectAsState()
+    var availableUpdate by remember { mutableStateOf<AndroidReleaseUpdate?>(null) }
+    var updateDownloadProgress by remember { mutableStateOf<Float?>(null) }
 
     var likedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
 
@@ -189,6 +191,10 @@ private fun ArkApp(initialSignedIn: Boolean) {
     var lyricsState by remember { mutableStateOf(LyricsState()) }
 
     LaunchedEffect(signedIn) {
+        if (ArkUpdater.shouldAutoCheck(context)) {
+            ArkUpdater.markChecked(context)
+            ArkUpdater.checkForUpdate().getOrNull()?.let { availableUpdate = it }
+        }
         if (!signedIn) {
             likedIds = emptySet()
             return@LaunchedEffect
@@ -725,6 +731,54 @@ private fun ArkApp(initialSignedIn: Boolean) {
                     dismissButton = {
                         TextButton(onClick = { removeConfirmTrack = null }) {
                             Text("Cancel", color = ArkTextDim)
+                        }
+                    },
+                )
+            }
+
+            availableUpdate?.let { update ->
+                AlertDialog(
+                    onDismissRequest = { if (updateDownloadProgress == null) availableUpdate = null },
+                    containerColor = ArkSurfaceHigh,
+                    title = { Text("Update available: v${update.version}", color = ArkText) },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            if (update.notes.isNotBlank()) {
+                                Text(update.notes, style = MaterialTheme.typography.bodySmall, color = ArkTextDim)
+                            }
+                            updateDownloadProgress?.let { p ->
+                                LinearProgressIndicator(
+                                    progress = { p },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    color = ArkPrimary,
+                                    trackColor = ArkSurfaceHighest,
+                                )
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(
+                            enabled = updateDownloadProgress == null,
+                            onClick = {
+                                scope.launch {
+                                    updateDownloadProgress = 0f
+                                    val res = ArkUpdater.downloadAndPromptInstall(context, update) { p ->
+                                        updateDownloadProgress = p
+                                    }
+                                    updateDownloadProgress = null
+                                    res.onSuccess { availableUpdate = null }
+                                        .onFailure { localStatus = "Update failed: ${it.message}" }
+                                }
+                            },
+                        ) {
+                            Text(if (updateDownloadProgress == null) "Update now" else "Downloading...", color = ArkPrimary)
+                        }
+                    },
+                    dismissButton = {
+                        if (updateDownloadProgress == null) {
+                            TextButton(onClick = { availableUpdate = null }) {
+                                Text("Later", color = ArkTextDim)
+                            }
                         }
                     },
                 )

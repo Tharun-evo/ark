@@ -22,6 +22,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
 
 enum class SettingsPage {
     Hub,
@@ -79,7 +80,11 @@ private fun SettingsHub(
     onOpenAbout: () -> Unit,
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val wifiOnly by DownloadStore.wifiOnly.collectAsState()
+    var updateStatus by remember { mutableStateOf<String?>(null) }
+    var foundUpdate by remember { mutableStateOf<AndroidReleaseUpdate?>(null) }
+    var downloadingUpdate by remember { mutableStateOf(false) }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -141,6 +146,37 @@ private fun SettingsHub(
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 64.dp)
+                            .clickable {
+                                updateStatus = "Checking for updates..."
+                                scope.launch {
+                                    ArkUpdater.checkForUpdate()
+                                        .onSuccess { upd ->
+                                            if (upd == null) {
+                                                updateStatus = "You're on the latest version (v${BuildConfig.VERSION_NAME})"
+                                            } else {
+                                                updateStatus = null
+                                                foundUpdate = upd
+                                            }
+                                        }
+                                        .onFailure { updateStatus = "Update check failed: ${it.message}" }
+                                }
+                            }
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        Icon(Icons.Rounded.SystemUpdate, contentDescription = null, tint = ArkPrimary)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Check for updates", style = MaterialTheme.typography.titleMedium)
+                            Text(updateStatus ?: "v${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.bodySmall)
+                        }
+                        Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = ArkTextDim)
+                    }
+                    HorizontalDivider(color = ArkOutlineVariant.copy(alpha = 0.4f))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 64.dp)
                             .clickable(onClick = onOpenAbout)
                             .padding(horizontal = 16.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -156,6 +192,44 @@ private fun SettingsHub(
                 }
             }
         }
+    }
+
+    foundUpdate?.let { upd ->
+        AlertDialog(
+            onDismissRequest = { if (!downloadingUpdate) foundUpdate = null },
+            containerColor = ArkSurfaceHigh,
+            title = { Text("Update available: v${upd.version}", color = ArkText) },
+            text = {
+                Text(
+                    upd.notes.ifBlank { "New Android release available." },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = ArkTextDim,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !downloadingUpdate,
+                    onClick = {
+                        scope.launch {
+                            downloadingUpdate = true
+                            val res = ArkUpdater.downloadAndPromptInstall(context, upd) {}
+                            downloadingUpdate = false
+                            res.onSuccess { foundUpdate = null }
+                                .onFailure { updateStatus = "Update failed: ${it.message}"; foundUpdate = null }
+                        }
+                    },
+                ) {
+                    Text(if (downloadingUpdate) "Downloading..." else "Update now", color = ArkPrimary)
+                }
+            },
+            dismissButton = {
+                if (!downloadingUpdate) {
+                    TextButton(onClick = { foundUpdate = null }) {
+                        Text("Later", color = ArkTextDim)
+                    }
+                }
+            },
+        )
     }
 }
 
@@ -299,7 +373,7 @@ private fun AboutSettingsScreen(onBack: () -> Unit) {
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text("Ark, built by Tharun & Mohith", style = MaterialTheme.typography.titleMedium)
-                                Text("Based on Aeri by grapedjuice, GPL-3.0 · v1.0.0", style = MaterialTheme.typography.bodySmall)
+                                Text("Based on Aeri by grapedjuice, GPL-3.0 · v${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.bodySmall)
                             }
                             OutlinedButton(
                                 onClick = {
