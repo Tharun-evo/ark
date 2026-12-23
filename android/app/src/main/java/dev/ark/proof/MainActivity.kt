@@ -7,6 +7,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -187,6 +188,7 @@ private fun ArkApp(initialSignedIn: Boolean) {
     var repeatMode by remember { mutableIntStateOf(Player.REPEAT_MODE_OFF) }
     var overlay by remember { mutableStateOf(PlayerOverlay.None) }
     var localStatus by remember { mutableStateOf<String?>(null) }
+    var isOpeningCollection by remember { mutableStateOf(false) }
     val statusText = playbackState.statusText ?: downloadStatus ?: localStatus
     var lyricsState by remember { mutableStateOf(LyricsState()) }
 
@@ -327,6 +329,40 @@ private fun ArkApp(initialSignedIn: Boolean) {
         }
     }
 
+    val canNavigateBack = showLoginWebView ||
+        showSettings ||
+        (currentTrack != null && overlay != PlayerOverlay.None) ||
+        showSearch ||
+        openCollectionTitle != null ||
+        activeTab != BottomTab.Home
+
+    BackHandler(enabled = canNavigateBack) {
+        when {
+            currentTrack != null && (overlay == PlayerOverlay.Lyrics || overlay == PlayerOverlay.Queue) -> {
+                overlay = PlayerOverlay.Full
+            }
+            currentTrack != null && overlay == PlayerOverlay.Full -> {
+                overlay = PlayerOverlay.None
+            }
+            showLoginWebView -> {
+                showLoginWebView = false
+            }
+            showSettings -> {
+                showSettings = false
+            }
+            showSearch -> {
+                showSearch = false
+            }
+            openCollectionTitle != null -> {
+                openCollectionTitle = null
+                openCollectionId = null
+            }
+            activeTab != BottomTab.Home -> {
+                activeTab = BottomTab.Home
+            }
+        }
+    }
+
     if (showLoginWebView) {
         LoginScreen(
             onSignedIn = { cookie ->
@@ -411,7 +447,19 @@ private fun ArkApp(initialSignedIn: Boolean) {
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable {
+                                    openCollectionTitle = null
+                                    openCollectionId = null
+                                    activeTab = BottomTab.Home
+                                }
+                                .padding(horizontal = 4.dp),
+                        ) {
                             Image(
                                 painter = painterResource(R.drawable.ark_logo),
                                 contentDescription = "Ark logo",
@@ -420,6 +468,15 @@ private fun ArkApp(initialSignedIn: Boolean) {
                             Text("Ark", style = MaterialTheme.typography.titleLarge)
                         }
                         Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (isOpeningCollection || playbackState.isLoading) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier
+                                        .padding(end = 8.dp)
+                                        .size(16.dp),
+                                    strokeWidth = 2.dp,
+                                    color = backdropState.accentColor,
+                                )
+                            }
                             IconButton(onClick = { showSearch = true }, modifier = Modifier.size(48.dp)) {
                                 Icon(Icons.Rounded.Search, contentDescription = "Search", tint = ArkText)
                             }
@@ -465,14 +522,17 @@ private fun ArkApp(initialSignedIn: Boolean) {
                             onPlayTrack = { list, idx, src -> playAt(list, idx, src) },
                             onOpenCard = { card ->
                                 scope.launch {
-                                    localStatus = "Opening ${card.title}..."
+                                    isOpeningCollection = true
+                                    localStatus = null
                                     val json = withContext(Dispatchers.IO) { ArkBridge.openCollection(card.id, card.isAlbum) }
+                                    isOpeningCollection = false
                                     runCatching {
                                         val obj = JSONObject(json)
                                         if (obj.has("error")) {
                                             localStatus = obj.getString("error")
                                         } else {
                                             collectionTracks = parseTracks(obj.getJSONArray("tracks"))
+                                            openCollectionId = card.id
                                             openCollectionTitle = obj.optString("title", card.title)
                                             localStatus = null
                                         }
@@ -488,14 +548,17 @@ private fun ArkApp(initialSignedIn: Boolean) {
                             onPlayTrack = { list, idx, src -> playAt(list, idx, src) },
                             onOpenCard = { card ->
                                 scope.launch {
-                                    localStatus = "Opening ${card.title}..."
+                                    isOpeningCollection = true
+                                    localStatus = null
                                     val json = withContext(Dispatchers.IO) { ArkBridge.openCollection(card.id, card.isAlbum) }
+                                    isOpeningCollection = false
                                     runCatching {
                                         val obj = JSONObject(json)
                                         if (obj.has("error")) {
                                             localStatus = obj.getString("error")
                                         } else {
                                             collectionTracks = parseTracks(obj.getJSONArray("tracks"))
+                                            openCollectionId = card.id
                                             openCollectionTitle = obj.optString("title", card.title)
                                             localStatus = null
                                         }
@@ -504,7 +567,8 @@ private fun ArkApp(initialSignedIn: Boolean) {
                             },
                             onOpenMood = { mood ->
                                 scope.launch {
-                                    localStatus = "Loading ${mood.title}..."
+                                    isOpeningCollection = true
+                                    localStatus = null
                                     val json = withContext(Dispatchers.IO) { ArkBridge.moodPage(mood.params) }
                                     runCatching {
                                         val arr = JSONArray(json)
@@ -516,12 +580,14 @@ private fun ArkApp(initialSignedIn: Boolean) {
                                             val colJson = withContext(Dispatchers.IO) { ArkBridge.openCollection(firstCard.id, firstCard.isAlbum) }
                                             val obj = JSONObject(colJson)
                                             collectionTracks = parseTracks(obj.getJSONArray("tracks"))
+                                            openCollectionId = firstCard.id
                                             openCollectionTitle = mood.title
                                             localStatus = null
                                         } else {
                                             localStatus = "No playlists found for ${mood.title}"
                                         }
                                     }.onFailure { localStatus = it.message }
+                                    isOpeningCollection = false
                                 }
                             },
                         )

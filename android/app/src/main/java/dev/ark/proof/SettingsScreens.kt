@@ -1,5 +1,6 @@
 package dev.ark.proof
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -36,6 +37,10 @@ fun SettingsScreen(
     onSignOut: () -> Unit,
 ) {
     var page by remember { mutableStateOf(SettingsPage.Hub) }
+
+    BackHandler {
+        if (page == SettingsPage.Hub) onBack() else page = SettingsPage.Hub
+    }
 
     when (page) {
         SettingsPage.Hub -> SettingsHub(

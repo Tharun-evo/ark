@@ -40,6 +40,7 @@ data class PlaybackUiState(
     val queueIndex: Int = -1,
     val sourceTitle: String = "Ark",
     val statusText: String? = null,
+    val isLoading: Boolean = false,
 )
 
 @OptIn(UnstableApi::class)
@@ -122,12 +123,13 @@ class ArkPlaybackService : MediaSessionService() {
         super.onDestroy()
     }
 
-    private fun updateUiState(status: String?) {
+    private fun updateUiState(status: String?, isLoading: Boolean = false) {
         _uiState.value = PlaybackUiState(
             queue = queue,
             queueIndex = queueIndex,
             sourceTitle = sourceTitle,
             statusText = status,
+            isLoading = isLoading,
         )
     }
 
@@ -165,7 +167,7 @@ class ArkPlaybackService : MediaSessionService() {
             return
         }
 
-        updateUiState("Loading ${track.title}...")
+        updateUiState(null, isLoading = true)
 
         resolveJob = serviceScope.launch {
             val res = withContext(Dispatchers.IO) { ArkBridge.resolveStream(track.id) }
