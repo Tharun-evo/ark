@@ -391,79 +391,7 @@ private fun ArkApp(initialSignedIn: Boolean) {
                     modifier = Modifier.fillMaxSize(),
                 )
 
-                if (isPlayerOverlay && currentTrack != null) {
-                when (overlay) {
-                    PlayerOverlay.Full -> FullPlayerScreen(
-                        track = currentTrack,
-                        sourceTitle = playbackState.sourceTitle,
-                        isPlaying = isPlaying,
-                        isLiked = currentTrack.id in likedIds,
-                        positionMs = positionMs,
-                        durationMs = durationMs,
-                        shuffleEnabled = shuffleEnabled,
-                        repeatMode = repeatMode,
-                        onClose = { overlay = PlayerOverlay.None },
-                        onToggleLike = { toggleLike(currentTrack.id) },
-                        onOpenQueue = { overlay = PlayerOverlay.Queue },
-                        onOpenLyrics = { overlay = PlayerOverlay.Lyrics },
-                        onTogglePlay = {
-                            val c = controller ?: return@FullPlayerScreen
-                            if (c.isPlaying) c.pause() else c.play()
-                        },
-                        onPrevious = { controller?.seekToPrevious() },
-                        onNext = { controller?.seekToNext() },
-                        onSeek = { controller?.seekTo(it) },
-                        onToggleShuffle = {
-                            val next = !shuffleEnabled
-                            shuffleEnabled = next
-                            controller?.setShuffleModeEnabled(next)
-                        },
-                        onCycleRepeat = {
-                            val next = when (repeatMode) {
-                                Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
-                                Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
-                                else -> Player.REPEAT_MODE_OFF
-                            }
-                            repeatMode = next
-                            controller?.setRepeatMode(next)
-                        },
-                    )
-                    PlayerOverlay.Lyrics -> LyricsScreen(
-                        track = currentTrack,
-                        lyricsState = lyricsState,
-                        isPlaying = isPlaying,
-                        positionMs = positionMs,
-                        durationMs = durationMs,
-                        onBack = { overlay = PlayerOverlay.Full },
-                        onSeek = { controller?.seekTo(it) },
-                        onTogglePlay = {
-                            val c = controller ?: return@LyricsScreen
-                            if (c.isPlaying) c.pause() else c.play()
-                        },
-                        onPrevious = { controller?.seekToPrevious() },
-                        onNext = { controller?.seekToNext() },
-                    )
-                    PlayerOverlay.Queue -> QueueScreen(
-                        queue = queue,
-                        queueIndex = queueIndex,
-                        onBack = { overlay = PlayerOverlay.Full },
-                        onClear = {
-                            controller?.sendCustomCommand(SessionCommand(ArkPlaybackService.CMD_CLEAR_QUEUE, Bundle.EMPTY), Bundle.EMPTY)
-                            overlay = PlayerOverlay.None
-                        },
-                        onShuffle = {
-                            val next = !shuffleEnabled
-                            shuffleEnabled = next
-                            controller?.setShuffleModeEnabled(next)
-                        },
-                        onSelectIndex = { idx ->
-                            val args = Bundle().apply { putInt(ArkPlaybackService.ARG_INDEX, idx) }
-                            controller?.sendCustomCommand(SessionCommand(ArkPlaybackService.CMD_JUMP_TO, Bundle.EMPTY), args)
-                        },
-                    )
-                    PlayerOverlay.None -> {}
-                }
-            } else if (showSearch) {
+                if (!isPlayerOverlay && showSearch) {
                 SearchScreen(
                     activeTrackId = currentTrack?.id,
                     likedIds = likedIds,
@@ -471,7 +399,7 @@ private fun ArkApp(initialSignedIn: Boolean) {
                     onBack = { showSearch = false },
                     onPlayTrack = { list, idx -> playAt(list, idx, "Search") },
                 )
-            } else {
+            } else if (!isPlayerOverlay) {
                 val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
                 val listBottomPadding = (if (currentTrack != null) 152.dp else 76.dp) + navBottom
                 Column(modifier = Modifier.fillMaxSize()) {
@@ -632,6 +560,80 @@ private fun ArkApp(initialSignedIn: Boolean) {
         }
                 }
             } // end backdropLayer-recorded Box
+
+            if (isPlayerOverlay && currentTrack != null) {
+                when (overlay) {
+                    PlayerOverlay.Full -> FullPlayerScreen(
+                        track = currentTrack,
+                        sourceTitle = playbackState.sourceTitle,
+                        isPlaying = isPlaying,
+                        isLiked = currentTrack.id in likedIds,
+                        positionMs = positionMs,
+                        durationMs = durationMs,
+                        shuffleEnabled = shuffleEnabled,
+                        repeatMode = repeatMode,
+                        onClose = { overlay = PlayerOverlay.None },
+                        onToggleLike = { toggleLike(currentTrack.id) },
+                        onOpenQueue = { overlay = PlayerOverlay.Queue },
+                        onOpenLyrics = { overlay = PlayerOverlay.Lyrics },
+                        onTogglePlay = {
+                            val c = controller ?: return@FullPlayerScreen
+                            if (c.isPlaying) c.pause() else c.play()
+                        },
+                        onPrevious = { controller?.seekToPrevious() },
+                        onNext = { controller?.seekToNext() },
+                        onSeek = { controller?.seekTo(it) },
+                        onToggleShuffle = {
+                            val next = !shuffleEnabled
+                            shuffleEnabled = next
+                            controller?.setShuffleModeEnabled(next)
+                        },
+                        onCycleRepeat = {
+                            val next = when (repeatMode) {
+                                Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
+                                Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
+                                else -> Player.REPEAT_MODE_OFF
+                            }
+                            repeatMode = next
+                            controller?.setRepeatMode(next)
+                        },
+                    )
+                    PlayerOverlay.Lyrics -> LyricsScreen(
+                        track = currentTrack,
+                        lyricsState = lyricsState,
+                        isPlaying = isPlaying,
+                        positionMs = positionMs,
+                        durationMs = durationMs,
+                        onBack = { overlay = PlayerOverlay.Full },
+                        onSeek = { controller?.seekTo(it) },
+                        onTogglePlay = {
+                            val c = controller ?: return@LyricsScreen
+                            if (c.isPlaying) c.pause() else c.play()
+                        },
+                        onPrevious = { controller?.seekToPrevious() },
+                        onNext = { controller?.seekToNext() },
+                    )
+                    PlayerOverlay.Queue -> QueueScreen(
+                        queue = queue,
+                        queueIndex = queueIndex,
+                        onBack = { overlay = PlayerOverlay.Full },
+                        onClear = {
+                            controller?.sendCustomCommand(SessionCommand(ArkPlaybackService.CMD_CLEAR_QUEUE, Bundle.EMPTY), Bundle.EMPTY)
+                            overlay = PlayerOverlay.None
+                        },
+                        onShuffle = {
+                            val next = !shuffleEnabled
+                            shuffleEnabled = next
+                            controller?.setShuffleModeEnabled(next)
+                        },
+                        onSelectIndex = { idx ->
+                            val args = Bundle().apply { putInt(ArkPlaybackService.ARG_INDEX, idx) }
+                            controller?.sendCustomCommand(SessionCommand(ArkPlaybackService.CMD_JUMP_TO, Bundle.EMPTY), args)
+                        },
+                    )
+                    PlayerOverlay.None -> {}
+                }
+            }
 
             if (!isPlayerOverlay && !showSearch) {
                 Column(
