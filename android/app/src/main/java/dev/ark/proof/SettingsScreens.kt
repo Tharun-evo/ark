@@ -91,7 +91,7 @@ private fun SettingsHub(
     val wifiOnly by DownloadStore.wifiOnly.collectAsState()
     var updateStatus by remember { mutableStateOf<String?>(null) }
     var foundUpdate by remember { mutableStateOf<AndroidReleaseUpdate?>(null) }
-    var downloadingUpdate by remember { mutableStateOf(false) }
+    var previewUpdate by remember { mutableStateOf<AndroidReleaseUpdate?>(null) }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -179,6 +179,34 @@ private fun SettingsHub(
                         }
                         Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = ArkTextDim)
                     }
+                    if (BuildConfig.DEBUG) {
+                        HorizontalDivider(color = ArkOutlineVariant.copy(alpha = 0.4f))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 64.dp)
+                                .clickable {
+                                    previewUpdate = AndroidReleaseUpdate(
+                                        tag = "android-v1.0.4",
+                                        version = "1.0.4",
+                                        notes = "- Profile with your top songs\n- A Christmas gift for you\n- New glass rain play button\n- Faster cover-theme transitions on track skip",
+                                        apkUrl = "",
+                                        apkName = "ark-android-1.0.4-arm64-v8a.apk",
+                                        apkSizeBytes = 12_430_888L,
+                                    )
+                                }
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        ) {
+                            Icon(Icons.Rounded.BugReport, contentDescription = null, tint = ArkPrimary)
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Preview update popup", style = MaterialTheme.typography.titleMedium)
+                                Text("Debug-only preview", style = MaterialTheme.typography.bodySmall)
+                            }
+                            Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = ArkTextDim)
+                        }
+                    }
                     HorizontalDivider(color = ArkOutlineVariant.copy(alpha = 0.4f))
                     Row(
                         modifier = Modifier
@@ -202,50 +230,22 @@ private fun SettingsHub(
     }
 
     foundUpdate?.let { upd ->
-        val cleanNotes = remember(upd.notes) { ArkUpdater.formatReleaseNotes(upd.notes) }
-        AlertDialog(
-            onDismissRequest = { if (!downloadingUpdate) foundUpdate = null },
-            containerColor = ArkSurfaceHigh,
-            title = { Text("Update available: v${upd.version}", color = ArkText) },
-            text = {
-                Box(
-                    modifier = Modifier
-                        .heightIn(max = 260.dp)
-                        .verticalScroll(rememberScrollState()),
-                ) {
-                    Text(
-                        cleanNotes.ifBlank { "New Android release available." },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = ArkTextDim,
-                    )
-                }
+        ArkUpdateDialog(
+            update = upd,
+            onDismiss = { foundUpdate = null },
+            onSnoozeLater = {
+                ArkUpdater.dismissUntilNextDay(context, upd.version)
+                foundUpdate = null
             },
-            confirmButton = {
-                TextButton(
-                    enabled = !downloadingUpdate,
-                    onClick = {
-                        scope.launch {
-                            downloadingUpdate = true
-                            val res = ArkUpdater.downloadAndPromptInstall(context, upd) {}
-                            downloadingUpdate = false
-                            res.onSuccess { foundUpdate = null }
-                                .onFailure { updateStatus = "Update failed: ${it.message}"; foundUpdate = null }
-                        }
-                    },
-                ) {
-                    Text(if (downloadingUpdate) "Downloading..." else "Update now", color = ArkPrimary)
-                }
-            },
-            dismissButton = {
-                if (!downloadingUpdate) {
-                    TextButton(onClick = {
-                        ArkUpdater.dismissUntilNextDay(context, upd.version)
-                        foundUpdate = null
-                    }) {
-                        Text("Later", color = ArkTextDim)
-                    }
-                }
-            },
+        )
+    }
+
+    previewUpdate?.let { upd ->
+        ArkUpdateDialog(
+            update = upd,
+            isPreview = true,
+            onDismiss = { previewUpdate = null },
+            onSnoozeLater = { previewUpdate = null },
         )
     }
 }

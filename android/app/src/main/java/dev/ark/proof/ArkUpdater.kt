@@ -36,6 +36,7 @@ data class AndroidReleaseUpdate(
     val notes: String,
     val apkUrl: String,
     val apkName: String,
+    val apkSizeBytes: Long = 0L,
 )
 
 object ArkUpdater {
@@ -98,13 +99,19 @@ object ArkUpdater {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
         }
-        val summary = formatReleaseNotes(update.notes).ifBlank { "Tap to update Ark to v${update.version}." }
+        val rawSummary = formatReleaseNotes(update.notes)
+            .lineSequence()
+            .map { it.removePrefix("• ").trim() }
+            .firstOrNull { it.isNotBlank() }
+            ?: "Tap to update Ark to v${update.version}."
+        val sizeSuffix = if (update.apkSizeBytes > 0L) " (${formatSizeMb(update.apkSizeBytes)})" else ""
+        val summary = "$rawSummary$sizeSuffix"
         val notification = NotificationCompat.Builder(context, UPDATE_CHANNEL_ID)
             .setSmallIcon(R.drawable.ark_logo)
-            .setContentTitle("Ark v${update.version} available")
-            .setContentText(summary.lineSequence().firstOrNull().orEmpty())
-            .setStyle(NotificationCompat.BigTextStyle().bigText(summary))
+            .setContentTitle("New in Ark · v${update.version} ready")
+            .setContentText(summary)
             .setAutoCancel(true)
+            .setOnlyAlertOnce(true)
             .setContentIntent(pending)
             .build()
         nm.notify(UPDATE_NOTIFICATION_ID, notification)
@@ -143,6 +150,21 @@ object ArkUpdater {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         return prefs.getString(KEY_DISMISSED_DAY, null) == todayKey() &&
             prefs.getString(KEY_DISMISSED_VER, null) == version
+    }
+
+    fun formatSizeMb(bytes: Long): String {
+        if (bytes <= 0L) return ""
+        val mb = bytes / (1024.0 * 1024.0)
+        return if (mb >= 10.0) "%.0f MB".format(mb) else "%.1f MB".format(mb)
+    }
+
+    fun extractHighlights(notes: String): List<String> {
+        return formatReleaseNotes(notes)
+            .lineSequence()
+            .map { it.removePrefix("• ").trim() }
+            .filter { it.isNotBlank() && !it.startsWith("What's New", ignoreCase = true) && !it.startsWith("Ark Android", ignoreCase = true) }
+            .take(3)
+            .toList()
     }
 
     fun formatReleaseNotes(raw: String): String {
@@ -191,12 +213,14 @@ object ArkUpdater {
                     val assets = rel.optJSONArray("assets") ?: continue
                     var apkUrl: String? = null
                     var apkName: String? = null
+                    var apkSize = 0L
                     for (j in 0 until assets.length()) {
                         val a = assets.getJSONObject(j)
                         val name = a.optString("name", "")
                         if (name.endsWith(".apk", ignoreCase = true)) {
                             apkUrl = a.optString("browser_download_url", "")
                             apkName = name
+                            apkSize = a.optLong("size", 0L)
                             break
                         }
                     }
@@ -209,6 +233,7 @@ object ArkUpdater {
                             notes = rel.optString("body", "").trim(),
                             apkUrl = apkUrl,
                             apkName = apkName,
+                            apkSizeBytes = apkSize,
                         )
                     }
                 }
@@ -216,11 +241,11 @@ object ArkUpdater {
             }
         }
 
-    suspend fun downloadAndPromptInstall(
+    suspend fun downloadApk(
         context: Context,
         update: AndroidReleaseUpdate,
-        onProgress: (Float) -> Unit,
-    ): Result<Unit> = withContext(Dispatchers.IO) {
+        onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit,
+    ): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
             val dir = File(context.filesDir, "updates").apply { mkdirs() }
             val tmp = File(dir, "ark-update.apk.tmp")
@@ -234,7 +259,7 @@ object ArkUpdater {
             try {
                 val code = conn.responseCode
                 if (code !in 200..299) error("Download HTTP $code")
-                val total = conn.contentLengthLong
+                val total = conn.contentLengthLong.takeIf { it > 0L } ?: update.apkSizeBytes
                 var readTotal = 0L
                 val buf = ByteArray(16 * 1024)
                 conn.inputStream.use { input ->
@@ -244,9 +269,7 @@ object ArkUpdater {
                             if (n <= 0) break
                             output.write(buf, 0, n)
                             readTotal += n
-                            if (total > 0L) {
-                                onProgress((readTotal.toFloat() / total.toFloat()).coerceIn(0f, 1f))
-                            }
+                            onProgress(readTotal, total)
                         }
                     }
                 }
@@ -259,22 +282,37 @@ object ArkUpdater {
                 tmp.copyTo(out, overwrite = true)
                 tmp.delete()
             }
-
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
-                val permIntent = Intent(
-                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                    Uri.parse("package:${context.packageName}"),
-                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                context.startActivity(permIntent)
-            } else {
-                val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", out)
-                val installIntent = Intent(Intent.ACTION_VIEW).apply {
-                    setDataAndType(uri, "application/vnd.android.package-archive")
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                }
-                context.startActivity(installIntent)
-            }
+            out
         }
+    }
+
+    fun promptInstallApk(context: Context, apkFile: File): Result<Unit> = runCatching {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
+            val permIntent = Intent(
+                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                Uri.parse("package:${context.packageName}"),
+            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(permIntent)
+        } else {
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", apkFile)
+            val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(installIntent)
+        }
+    }
+
+    suspend fun downloadAndPromptInstall(
+        context: Context,
+        update: AndroidReleaseUpdate,
+        onProgress: (Float) -> Unit,
+    ): Result<Unit> {
+        val dl = downloadApk(context, update) { read, total ->
+            if (total > 0L) onProgress((read.toFloat() / total.toFloat()).coerceIn(0f, 1f))
+        }
+        val file = dl.getOrElse { return Result.failure(it) }
+        return promptInstallApk(context, file)
     }
 
     private fun compareSemver(a: String, b: String): Int {

@@ -14,6 +14,7 @@ android {
         targetSdk = 36
         versionCode = 4
         versionName = "1.0.3"
+        resValue("string", "app_name", "Ark")
 
         ndk {
             abiFilters += listOf("arm64-v8a")
@@ -42,6 +43,10 @@ android {
     }
 
     buildTypes {
+        debug {
+            applicationIdSuffix = ".debug"
+            resValue("string", "app_name", "Ark Debug")
+        }
         release {
             isMinifyEnabled = true
             isShrinkResources = true
