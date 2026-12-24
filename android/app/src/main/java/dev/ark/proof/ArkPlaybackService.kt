@@ -3,6 +3,7 @@ package dev.ark.proof
 import android.app.PendingIntent
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
@@ -10,6 +11,7 @@ import androidx.media3.common.C
 import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
@@ -41,6 +43,7 @@ data class PlaybackUiState(
     val queueIndex: Int = -1,
     val sourceTitle: String = "Ark",
     val statusText: String? = null,
+    val errorDetails: String? = null,
     val isLoading: Boolean = false,
 )
 
@@ -52,6 +55,7 @@ class ArkPlaybackService : MediaSessionService() {
     private var statsTrackId: String? = null
     private var statsAccumulatedMs: Long = 0L
     private var statsCounted: Boolean = false
+    private var retriedTrackId: String? = null
 
     private lateinit var exoPlayer: ExoPlayer
     private lateinit var sessionPlayer: ArkSessionPlayer
@@ -100,6 +104,24 @@ class ArkPlaybackService : MediaSessionService() {
                 if (!isPlaying) {
                     ListeningStatsStore.flush(this@ArkPlaybackService)
                 }
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                val track = queue.getOrNull(queueIndex)
+                if (track != null &&
+                    retriedTrackId != track.id &&
+                    DownloadStore.localAudioFile(this@ArkPlaybackService, track.id) == null
+                ) {
+                    retriedTrackId = track.id
+                    playAt(queueIndex, isRetry = true)
+                    return
+                }
+                val raw = error.cause?.message ?: error.message ?: "Playback error"
+                val msg = "${error.errorCodeName}: ${sanitizeErrorText(raw)}"
+                updateUiState(
+                    status = msg,
+                    errorDetails = buildErrorDetails(msg),
+                )
             }
         })
 
@@ -156,14 +178,36 @@ class ArkPlaybackService : MediaSessionService() {
         super.onDestroy()
     }
 
-    private fun updateUiState(status: String?, isLoading: Boolean = false) {
+    private fun updateUiState(
+        status: String?,
+        errorDetails: String? = null,
+        isLoading: Boolean = false,
+    ) {
         _uiState.value = PlaybackUiState(
             queue = queue,
             queueIndex = queueIndex,
             sourceTitle = sourceTitle,
             statusText = status,
+            errorDetails = errorDetails,
             isLoading = isLoading,
         )
+    }
+
+    private fun sanitizeErrorText(raw: String?): String {
+        if (raw.isNullOrBlank()) return "Unknown error"
+        return raw
+            .replace(Regex("https?://\\S+"), "[url]")
+            .replace(Regex("(?i)(cookie|sapisid|authorization|token)=\\S+"), "$1=[redacted]")
+            .take(240)
+    }
+
+    private fun buildErrorDetails(errorSummary: String): String {
+        return buildString {
+            appendLine("Ark ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
+            appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL}")
+            appendLine("Android: ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
+            append("Error: ${sanitizeErrorText(errorSummary)}")
+        }
     }
 
     private fun hasNextItem(): Boolean {
@@ -179,10 +223,11 @@ class ArkPlaybackService : MediaSessionService() {
         return queueIndex > 0 || exoPlayer.currentPosition > 3000L
     }
 
-    private fun playAt(index: Int) {
+    private fun playAt(index: Int, isRetry: Boolean = false) {
         if (index !in queue.indices) return
         queueIndex = index
         val track = queue[index]
+        if (!isRetry) retriedTrackId = null
         resolveJob?.cancel()
 
         val localFile = DownloadStore.localAudioFile(this, track.id)
@@ -207,7 +252,13 @@ class ArkPlaybackService : MediaSessionService() {
             runCatching {
                 val obj = JSONObject(res)
                 if (obj.has("error")) {
-                    updateUiState(obj.getString("error"))
+                    val err = sanitizeErrorText(obj.getString("error"))
+                    if (!isRetry && retriedTrackId != track.id) {
+                        retriedTrackId = track.id
+                        playAt(index, isRetry = true)
+                    } else {
+                        updateUiState(err, errorDetails = buildErrorDetails(err))
+                    }
                 } else {
                     val url = obj.getString("url")
                     val ua = obj.optString("user_agent", "")
@@ -220,7 +271,13 @@ class ArkPlaybackService : MediaSessionService() {
                     updateUiState(null)
                 }
             }.onFailure {
-                updateUiState("Stream error: ${it.message}")
+                val err = sanitizeErrorText(it.message)
+                if (!isRetry && retriedTrackId != track.id) {
+                    retriedTrackId = track.id
+                    playAt(index, isRetry = true)
+                } else {
+                    updateUiState("Stream error: $err", errorDetails = buildErrorDetails("Stream error: $err"))
+                }
             }
         }
     }
@@ -262,6 +319,7 @@ class ArkPlaybackService : MediaSessionService() {
                 .add(SessionCommand(CMD_SET_QUEUE, Bundle.EMPTY))
                 .add(SessionCommand(CMD_JUMP_TO, Bundle.EMPTY))
                 .add(SessionCommand(CMD_CLEAR_QUEUE, Bundle.EMPTY))
+                .add(SessionCommand(CMD_CLEAR_ERROR, Bundle.EMPTY))
                 .build()
             val playerCommands = MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS.buildUpon()
                 .add(Player.COMMAND_SEEK_TO_NEXT)
@@ -308,6 +366,10 @@ class ArkPlaybackService : MediaSessionService() {
                     exoPlayer.clearMediaItems()
                     queue = emptyList()
                     queueIndex = -1
+                    updateUiState(null)
+                    return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                }
+                CMD_CLEAR_ERROR -> {
                     updateUiState(null)
                     return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
                 }
@@ -373,6 +435,7 @@ class ArkPlaybackService : MediaSessionService() {
         const val CMD_SET_QUEUE = "dev.ark.proof.SET_QUEUE"
         const val CMD_JUMP_TO = "dev.ark.proof.JUMP_TO"
         const val CMD_CLEAR_QUEUE = "dev.ark.proof.CLEAR_QUEUE"
+        const val CMD_CLEAR_ERROR = "dev.ark.proof.CLEAR_ERROR"
         const val ARG_TRACKS_JSON = "tracks_json"
         const val ARG_INDEX = "index"
         const val ARG_SOURCE_TITLE = "source_title"

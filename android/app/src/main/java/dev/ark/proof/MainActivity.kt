@@ -46,8 +46,10 @@ import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
@@ -65,6 +67,7 @@ import androidx.media3.session.SessionToken
 import coil.compose.AsyncImage
 import com.google.common.util.concurrent.MoreExecutors
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -173,9 +176,19 @@ private fun ArkApp(initialSignedIn: Boolean) {
     var showLoginWebView by remember { mutableStateOf(false) }
     var showSearch by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
-    var activeTab by remember { mutableStateOf(BottomTab.Home) }
+    val pagerState = rememberPagerState(initialPage = 0, pageCount = { BottomTab.entries.size })
+    var pagerScrollJob by remember { mutableStateOf<Job?>(null) }
     var openCollectionTitle by remember { mutableStateOf<String?>(null) }
     var openCollectionId by remember { mutableStateOf<String?>(null) }
+
+    fun selectTab(tab: BottomTab) {
+        openCollectionTitle = null
+        openCollectionId = null
+        pagerScrollJob?.cancel()
+        pagerScrollJob = scope.launch {
+            pagerState.animateScrollToPage(tab.ordinal)
+        }
+    }
     var collectionTracks by remember { mutableStateOf<List<TrackItem>>(emptyList()) }
     var removeConfirmTrack by remember { mutableStateOf<TrackItem?>(null) }
 
@@ -366,7 +379,7 @@ private fun ArkApp(initialSignedIn: Boolean) {
         (currentTrack != null && overlay != PlayerOverlay.None) ||
         showSearch ||
         openCollectionTitle != null ||
-        activeTab != BottomTab.Home
+        pagerState.currentPage != BottomTab.Home.ordinal
 
     BackHandler(enabled = canNavigateBack) {
         when {
@@ -389,8 +402,8 @@ private fun ArkApp(initialSignedIn: Boolean) {
                 openCollectionTitle = null
                 openCollectionId = null
             }
-            activeTab != BottomTab.Home -> {
-                activeTab = BottomTab.Home
+            pagerState.currentPage != BottomTab.Home.ordinal -> {
+                selectTab(BottomTab.Home)
             }
         }
     }
@@ -488,11 +501,7 @@ private fun ArkApp(initialSignedIn: Boolean) {
                             modifier = Modifier
                                 .heightIn(min = 48.dp)
                                 .clip(RoundedCornerShape(12.dp))
-                                .clickable {
-                                    openCollectionTitle = null
-                                    openCollectionId = null
-                                    activeTab = BottomTab.Home
-                                }
+                                .clickable { selectTab(BottomTab.Home) }
                                 .padding(horizontal = 4.dp),
                         ) {
                             Image(
@@ -548,19 +557,6 @@ private fun ArkApp(initialSignedIn: Boolean) {
                                 onPlayTrack = { idx -> playAt(collectionTracks, idx, openCollectionTitle!!) },
                             )
                         } else {
-                            val pagerState = rememberPagerState(
-                                initialPage = activeTab.ordinal,
-                                pageCount = { BottomTab.entries.size },
-                            )
-                            LaunchedEffect(pagerState.currentPage) {
-                                val tab = BottomTab.entries[pagerState.currentPage]
-                                if (activeTab != tab) activeTab = tab
-                            }
-                            LaunchedEffect(activeTab) {
-                                if (pagerState.currentPage != activeTab.ordinal) {
-                                    pagerState.animateScrollToPage(activeTab.ordinal)
-                                }
-                            }
                             HorizontalPager(
                                 state = pagerState,
                                 userScrollEnabled = openCollectionTitle == null,
@@ -769,14 +765,59 @@ private fun ArkApp(initialSignedIn: Boolean) {
                         .navigationBarsPadding(),
                 ) {
                     statusText?.let { msg ->
-                        Text(
-                            text = msg,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = backdropState.accentColor,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-                        )
+                        val clipboard = LocalClipboardManager.current
+                        var copied by remember(msg) { mutableStateOf(false) }
+                        Surface(
+                            color = Color(0xD9201F26),
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, Color(0x66FFB4AB)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 4.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = msg,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Color(0xFFFFB4AB),
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                playbackState.errorDetails?.let { details ->
+                                    TextButton(
+                                        onClick = {
+                                            clipboard.setText(AnnotatedString(details))
+                                            copied = true
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                    ) {
+                                        Text(
+                                            text = if (copied) "Copied" else "Copy error details",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = ArkPrimary,
+                                        )
+                                    }
+                                }
+                                IconButton(
+                                    onClick = {
+                                        localStatus = null
+                                        DownloadStore.setStatus(null)
+                                        controller?.sendCustomCommand(
+                                            SessionCommand(ArkPlaybackService.CMD_CLEAR_ERROR, Bundle.EMPTY),
+                                            Bundle.EMPTY,
+                                        )
+                                    },
+                                    modifier = Modifier.size(32.dp),
+                                ) {
+                                    Icon(Icons.Rounded.Close, contentDescription = "Dismiss", tint = ArkTextDim, modifier = Modifier.size(16.dp))
+                                }
+                            }
+                        }
                     }
                     if (currentTrack != null) {
                         MiniPlayerBar(
@@ -805,7 +846,7 @@ private fun ArkApp(initialSignedIn: Boolean) {
                                 .padding(horizontal = 12.dp, vertical = 6.dp),
                         ) {
                             BottomTab.entries.forEach { tab ->
-                                val selected = activeTab == tab && openCollectionTitle == null
+                                val selected = pagerState.targetPage == tab.ordinal && openCollectionTitle == null
                                 val icon = when (tab) {
                                     BottomTab.Home -> Icons.Rounded.Home
                                     BottomTab.Explore -> Icons.Rounded.Explore
@@ -820,9 +861,7 @@ private fun ArkApp(initialSignedIn: Boolean) {
                                             interactionSource = remember { MutableInteractionSource() },
                                             indication = null,
                                         ) {
-                                            openCollectionTitle = null
-                                            openCollectionId = null
-                                            activeTab = tab
+                                            selectTab(tab)
                                         }
                                         .padding(vertical = 4.dp),
                                     horizontalAlignment = Alignment.CenterHorizontally,

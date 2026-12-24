@@ -9,6 +9,7 @@ import android.graphics.Canvas as AndroidCanvas
 import android.graphics.Paint
 import android.os.Build
 import android.os.PowerManager
+import android.provider.Settings
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.*
@@ -179,12 +180,24 @@ fun ChristmasSnowBackground(modifier: Modifier = Modifier) {
             (context.getSystemService(Context.POWER_SERVICE) as? PowerManager)?.isPowerSaveMode == true,
         )
     }
+    var animatorEnabled by remember {
+        mutableStateOf(
+            runCatching {
+                Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) > 0f
+            }.getOrDefault(true),
+        )
+    }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_START, Lifecycle.Event.ON_RESUME -> isForeground = true
-                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> isForeground = false
+                Lifecycle.Event.ON_START -> {
+                    isForeground = true
+                    animatorEnabled = runCatching {
+                        Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) > 0f
+                    }.getOrDefault(true)
+                }
+                Lifecycle.Event.ON_STOP -> isForeground = false
                 else -> {}
             }
         }
@@ -246,7 +259,7 @@ fun ChristmasSnowBackground(modifier: Modifier = Modifier) {
     }
 
     var timeSec by remember { mutableFloatStateOf(0f) }
-    val shouldAnimate = isForeground && !isPowerSave
+    val shouldAnimate = isForeground && !isPowerSave && animatorEnabled
     LaunchedEffect(shouldAnimate) {
         if (!shouldAnimate) return@LaunchedEffect
         var lastNanos = 0L
