@@ -87,6 +87,7 @@ private fun SettingsHub(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val wifiOnly by DownloadStore.wifiOnly.collectAsState()
+    val snowEnabled by SnowPrefs.enabled.collectAsState()
     var updateStatus by remember { mutableStateOf<String?>(null) }
     var foundUpdate by remember { mutableStateOf<AndroidReleaseUpdate?>(null) }
     var downloadingUpdate by remember { mutableStateOf(false) }
@@ -144,6 +145,26 @@ private fun SettingsHub(
                         Switch(
                             checked = wifiOnly,
                             onCheckedChange = { DownloadStore.setWifiOnly(context, it) },
+                        )
+                    }
+                    HorizontalDivider(color = ArkOutlineVariant.copy(alpha = 0.4f))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 64.dp)
+                            .clickable { SnowPrefs.setEnabled(context, !snowEnabled) }
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        Icon(Icons.Rounded.AcUnit, contentDescription = null, tint = ArkPrimary)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Christmas snow", style = MaterialTheme.typography.titleMedium)
+                            Text("Falling snow & mini player snow cap (Dec 1 – Jan 6)", style = MaterialTheme.typography.bodySmall)
+                        }
+                        Switch(
+                            checked = snowEnabled,
+                            onCheckedChange = { SnowPrefs.setEnabled(context, it) },
                         )
                     }
                     HorizontalDivider(color = ArkOutlineVariant.copy(alpha = 0.4f))
@@ -338,16 +359,15 @@ private fun AboutSettingsScreen(onBack: () -> Unit) {
                                 contentDescription = null,
                                 tint = ArkText,
                             )
-                            Text("What's new in 1.0.0 (Android)", style = MaterialTheme.typography.titleMedium)
+                            Text("What's new in 1.0.1 (Android)", style = MaterialTheme.typography.titleMedium)
                         }
                         if (notesExpanded) {
                             Spacer(Modifier.height(8.dp))
                             val notes = listOf(
-                                "First Android build of Ark powered by the shared Rust core.",
-                                "Signed-in Home feed, Explore charts & moods, Search, and Library.",
-                                "MediaSessionService background playback with lock-screen & notification controls.",
-                                "Full player with queue management, shuffle, repeat, and synced lyrics.",
-                                "Google sign-in cookies encrypted with Android Keystore.",
+                                "Christmas snow: soft falling snowflakes & mini player snow cap (Dec 1 – Jan 6, toggleable in Settings).",
+                                "Swipe left/right between Home, Explore, and Library tabs.",
+                                "Live search as you type, step-by-step back navigation, and offline downloads.",
+                                "Cover-reactive moving backdrop with cover-tinted accents and frosted-glass mini player.",
                             )
                             notes.forEach { bullet ->
                                 Text(
@@ -382,7 +402,7 @@ private fun AboutSettingsScreen(onBack: () -> Unit) {
                             }
                             OutlinedButton(
                                 onClick = {
-                                    clipboard.setText(AnnotatedString("1.0.0"))
+                                    clipboard.setText(AnnotatedString(BuildConfig.VERSION_NAME))
                                     copied = true
                                 },
                                 modifier = Modifier.heightIn(min = 48.dp),

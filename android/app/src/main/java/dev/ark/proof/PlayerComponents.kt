@@ -113,6 +113,14 @@ fun MiniPlayerBar(
                 trackColor = ArkSurfaceHighest,
             )
         }
+        if (rememberSnowActive()) {
+            MiniPlayerSnowCap(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .height(10.dp),
+            )
+        }
     }
 }
 

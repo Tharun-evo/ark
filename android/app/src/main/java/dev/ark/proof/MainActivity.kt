@@ -20,6 +20,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -138,6 +140,7 @@ class MainActivity : ComponentActivity() {
 
         ArkBridge.init(filesDir.absolutePath)
         DownloadStore.init(this)
+        SnowPrefs.init(this)
         val initialSignedIn = AuthStore.loadCookie(this)?.let { cookie ->
             ArkBridge.setCookie(cookie)
             true
@@ -427,6 +430,9 @@ private fun ArkApp(initialSignedIn: Boolean) {
                     isPlayerOverlay = isPlayerOverlay,
                     modifier = Modifier.fillMaxSize(),
                 )
+                if (rememberSnowActive() && !isPlayerOverlay) {
+                    ChristmasSnowBackground(modifier = Modifier.fillMaxSize())
+                }
 
                 if (!isPlayerOverlay && showSearch) {
                 SearchScreen(
@@ -514,7 +520,25 @@ private fun ArkApp(initialSignedIn: Boolean) {
                                 onPlayTrack = { idx -> playAt(collectionTracks, idx, openCollectionTitle!!) },
                             )
                         } else {
-                            when (activeTab) {
+                            val pagerState = rememberPagerState(
+                                initialPage = activeTab.ordinal,
+                                pageCount = { BottomTab.entries.size },
+                            )
+                            LaunchedEffect(pagerState.currentPage) {
+                                val tab = BottomTab.entries[pagerState.currentPage]
+                                if (activeTab != tab) activeTab = tab
+                            }
+                            LaunchedEffect(activeTab) {
+                                if (pagerState.currentPage != activeTab.ordinal) {
+                                    pagerState.animateScrollToPage(activeTab.ordinal)
+                                }
+                            }
+                            HorizontalPager(
+                                state = pagerState,
+                                userScrollEnabled = openCollectionTitle == null,
+                                modifier = Modifier.fillMaxSize(),
+                            ) { page ->
+                                when (BottomTab.entries[page]) {
                                 BottomTab.Home -> HomeTab(
                                     activeTrackId = currentTrack?.id,
                                     likedIds = likedIds,
@@ -605,8 +629,10 @@ private fun ArkApp(initialSignedIn: Boolean) {
                             onPlayTrack = { list, idx, src -> playAt(list, idx, src) },
                             onOpenCard = { card ->
                                 scope.launch {
-                                    localStatus = "Opening ${card.title}..."
+                                    isOpeningCollection = true
+                                    localStatus = null
                                     val json = withContext(Dispatchers.IO) { ArkBridge.openCollection(card.id, card.isAlbum) }
+                                    isOpeningCollection = false
                                     runCatching {
                                         val obj = JSONObject(json)
                                         if (obj.has("error")) {
@@ -621,7 +647,8 @@ private fun ArkApp(initialSignedIn: Boolean) {
                                 }
                             },
                         )
-                    }
+                                }
+                            }
                 }
             }
         }
