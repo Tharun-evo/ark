@@ -1,6 +1,6 @@
-# Ark Android v1.0.2
+# Ark Android v1.0.3
 
 ## What's New
-- **Automatic update checks**: checks GitHub releases on launch and when returning to the foreground (at most once every 4 hours), only marking checked after a successful fetch.
-- **Later snooze**: tapping **Later** hides the update popup for that version until the next day.
-- **Cleaner update dialog**: release notes are formatted as plain text without Markdown symbols and scroll when long.
+- **Background update checks**: checks GitHub releases about twice a day via WorkManager and sends one notification per new version.
+- **Profile tab**: shows local listening hours and your Top 5 most-played songs (counted only during actual playback).
+- **Christmas gift (Dec 25 – Jan 6)**: opens once to unlock 6 original Ark ghost stickers you can set as your profile picture.

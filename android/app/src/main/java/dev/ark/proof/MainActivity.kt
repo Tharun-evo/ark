@@ -123,6 +123,7 @@ enum class BottomTab(val label: String) {
     Home("Home"),
     Explore("Explore"),
     Library("Library"),
+    Profile("Profile"),
 }
 
 enum class PlayerOverlay {
@@ -145,6 +146,9 @@ class MainActivity : ComponentActivity() {
 
         ArkBridge.init(filesDir.absolutePath)
         DownloadStore.init(this)
+        ListeningStatsStore.init(this)
+        ProfilePrefs.init(this)
+        ArkUpdater.scheduleBackgroundCheck(this)
         val initialSignedIn = AuthStore.loadCookie(this)?.let { cookie ->
             ArkBridge.setCookie(cookie)
             true
@@ -672,6 +676,10 @@ private fun ArkApp(initialSignedIn: Boolean) {
                                 }
                             },
                         )
+                        BottomTab.Profile -> ProfileTab(
+                            bottomPadding = listBottomPadding,
+                            onPlayTopTracks = { tracks, idx -> playAt(tracks, idx, "Top 5") },
+                        )
                                 }
                             }
                 }
@@ -803,6 +811,7 @@ private fun ArkApp(initialSignedIn: Boolean) {
                                     BottomTab.Home -> Icons.Rounded.Home
                                     BottomTab.Explore -> Icons.Rounded.Explore
                                     BottomTab.Library -> Icons.Rounded.LibraryMusic
+                                    BottomTab.Profile -> Icons.Rounded.Person
                                 }
                                 Column(
                                     modifier = Modifier

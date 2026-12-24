@@ -27,6 +27,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -47,6 +48,10 @@ data class PlaybackUiState(
 class ArkPlaybackService : MediaSessionService() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var resolveJob: Job? = null
+    private var statsJob: Job? = null
+    private var statsTrackId: String? = null
+    private var statsAccumulatedMs: Long = 0L
+    private var statsCounted: Boolean = false
 
     private lateinit var exoPlayer: ExoPlayer
     private lateinit var sessionPlayer: ArkSessionPlayer
@@ -62,6 +67,7 @@ class ArkPlaybackService : MediaSessionService() {
     override fun onCreate() {
         super.onCreate()
         ArkBridge.init(filesDir.absolutePath)
+        ListeningStatsStore.init(this)
         AuthStore.loadCookie(this)?.let { ArkBridge.setCookie(it) }
 
         httpFactory = DefaultHttpDataSource.Factory()
@@ -85,10 +91,35 @@ class ArkPlaybackService : MediaSessionService() {
         exoPlayer.addListener(object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (playbackState == Player.STATE_ENDED) {
+                    ListeningStatsStore.flush(this@ArkPlaybackService)
                     playNext(auto = true)
                 }
             }
+
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                if (!isPlaying) {
+                    ListeningStatsStore.flush(this@ArkPlaybackService)
+                }
+            }
         })
+
+        statsJob = serviceScope.launch {
+            while (true) {
+                delay(1000L)
+                val track = queue.getOrNull(queueIndex)
+                if (track != null && exoPlayer.isPlaying && exoPlayer.playbackState == Player.STATE_READY) {
+                    if (statsTrackId != track.id) {
+                        statsTrackId = track.id
+                        statsAccumulatedMs = 0L
+                        statsCounted = false
+                    }
+                    statsAccumulatedMs += 1000L
+                    val countPlay = !statsCounted && statsAccumulatedMs >= 5_000L
+                    if (countPlay) statsCounted = true
+                    ListeningStatsStore.recordPlaybackTick(this@ArkPlaybackService, track, 1000L, countPlay)
+                }
+            }
+        }
 
         sessionPlayer = ArkSessionPlayer(exoPlayer)
 
@@ -113,6 +144,8 @@ class ArkPlaybackService : MediaSessionService() {
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = mediaSession
 
     override fun onDestroy() {
+        ListeningStatsStore.flush(this)
+        statsJob?.cancel()
         resolveJob?.cancel()
         serviceScope.cancel()
         mediaSession?.run {

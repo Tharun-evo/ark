@@ -350,15 +350,14 @@ private fun AboutSettingsScreen(onBack: () -> Unit) {
                                 contentDescription = null,
                                 tint = ArkText,
                             )
-                            Text("What's new in 1.0.2 (Android)", style = MaterialTheme.typography.titleMedium)
+                            Text("What's new in 1.0.3 (Android)", style = MaterialTheme.typography.titleMedium)
                         }
                         if (notesExpanded) {
                             Spacer(Modifier.height(8.dp))
                             val notes = listOf(
-                                "Automatic update checks on launch and returning to foreground (throttled every few hours).",
-                                "Tapping Later hides the update prompt until the next day.",
-                                "Clean, scrollable release notes in the update dialog.",
-                                "Christmas snow (Dec 1 – Jan 6) and swipeable Home, Explore, and Library tabs.",
+                                "Background update check (WorkManager, ~twice daily) with one notification per new version.",
+                                "Profile tab with local listening hours and Top 5 most-played songs.",
+                                "Christmas gift (Dec 25 – Jan 6): opens once to unlock 6 original Ark ghost stickers.",
                             )
                             notes.forEach { bullet ->
                                 Text(

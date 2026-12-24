@@ -1,11 +1,25 @@
 package dev.ark.proof
 
+import android.Manifest
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.work.Constraints
+import androidx.work.CoroutineWorker
+import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.NetworkType
+import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkManager
+import androidx.work.WorkerParameters
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -14,6 +28,7 @@ import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Calendar
+import java.util.concurrent.TimeUnit
 
 data class AndroidReleaseUpdate(
     val tag: String,
@@ -29,7 +44,71 @@ object ArkUpdater {
     private const val KEY_LAST_CHECK = "last_update_check_ms"
     private const val KEY_DISMISSED_DAY = "update_dismissed_day"
     private const val KEY_DISMISSED_VER = "update_dismissed_ver"
+    private const val KEY_NOTIFIED_VER = "update_notified_ver"
+    private const val UPDATE_CHANNEL_ID = "ark_updates"
+    private const val UPDATE_NOTIFICATION_ID = 4301
+    private const val WORK_NAME = "ark_bg_update_check"
     private const val CHECK_INTERVAL_MS = 4L * 60L * 60L * 1000L
+
+    fun scheduleBackgroundCheck(context: Context) {
+        val constraints = Constraints.Builder()
+            .setRequiredNetworkType(NetworkType.CONNECTED)
+            .build()
+        val request = PeriodicWorkRequestBuilder<ArkUpdateWorker>(12, TimeUnit.HOURS)
+            .setConstraints(constraints)
+            .build()
+        WorkManager.getInstance(context).enqueueUniquePeriodicWork(
+            WORK_NAME,
+            ExistingPeriodicWorkPolicy.KEEP,
+            request,
+        )
+    }
+
+    fun hasNotifiedVersion(context: Context, version: String): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(KEY_NOTIFIED_VER, null) == version
+
+    fun markNotifiedVersion(context: Context, version: String) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_NOTIFIED_VER, version)
+            .apply()
+    }
+
+    fun showUpdateNotification(context: Context, update: AndroidReleaseUpdate) {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        val nm = context.getSystemService(NotificationManager::class.java)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && nm.getNotificationChannel(UPDATE_CHANNEL_ID) == null) {
+            nm.createNotificationChannel(
+                NotificationChannel(UPDATE_CHANNEL_ID, "App updates", NotificationManager.IMPORTANCE_DEFAULT),
+            )
+        }
+        val openIntent = context.packageManager.getLaunchIntentForPackage(context.packageName)?.apply {
+            addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        }
+        val pending = openIntent?.let {
+            PendingIntent.getActivity(
+                context,
+                UPDATE_NOTIFICATION_ID,
+                it,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+        }
+        val summary = formatReleaseNotes(update.notes).ifBlank { "Tap to update Ark to v${update.version}." }
+        val notification = NotificationCompat.Builder(context, UPDATE_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ark_logo)
+            .setContentTitle("Ark v${update.version} available")
+            .setContentText(summary.lineSequence().firstOrNull().orEmpty())
+            .setStyle(NotificationCompat.BigTextStyle().bigText(summary))
+            .setAutoCancel(true)
+            .setContentIntent(pending)
+            .build()
+        nm.notify(UPDATE_NOTIFICATION_ID, notification)
+    }
 
     private fun todayKey(): String {
         val cal = Calendar.getInstance()
@@ -208,5 +287,21 @@ object ArkUpdater {
             if (va != vb) return va.compareTo(vb)
         }
         return 0
+    }
+}
+
+class ArkUpdateWorker(
+    appContext: Context,
+    params: WorkerParameters,
+) : CoroutineWorker(appContext, params) {
+    override suspend fun doWork(): Result {
+        val res = ArkUpdater.checkForUpdate(BuildConfig.VERSION_NAME)
+        val upd = res.getOrElse { return Result.retry() }
+        ArkUpdater.markChecked(applicationContext)
+        if (upd != null && !ArkUpdater.hasNotifiedVersion(applicationContext, upd.version)) {
+            ArkUpdater.markNotifiedVersion(applicationContext, upd.version)
+            ArkUpdater.showUpdateNotification(applicationContext, upd)
+        }
+        return Result.success()
     }
 }

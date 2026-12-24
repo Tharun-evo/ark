@@ -41,6 +41,12 @@ internal fun isChristmasSeasonForDate(month: Int, day: Int): Boolean =
 fun isChristmasSeason(cal: Calendar = Calendar.getInstance()): Boolean =
     isChristmasSeasonForDate(cal.get(Calendar.MONTH), cal.get(Calendar.DAY_OF_MONTH))
 
+internal fun isChristmasGiftSeasonForDate(month: Int, day: Int): Boolean =
+    (month == Calendar.DECEMBER && day >= 25) || (month == Calendar.JANUARY && day <= 6)
+
+fun isChristmasGiftSeason(cal: Calendar = Calendar.getInstance()): Boolean =
+    isChristmasGiftSeasonForDate(cal.get(Calendar.MONTH), cal.get(Calendar.DAY_OF_MONTH))
+
 private fun millisUntilNextMidnight(): Long {
     val now = Calendar.getInstance()
     val next = (now.clone() as Calendar).apply {
