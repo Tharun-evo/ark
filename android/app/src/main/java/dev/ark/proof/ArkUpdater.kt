@@ -13,6 +13,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.Calendar
 
 data class AndroidReleaseUpdate(
     val tag: String,
@@ -26,7 +27,18 @@ object ArkUpdater {
     private const val RELEASES_URL = "https://api.github.com/repos/Tharun-evo/ark/releases?per_page=20"
     private const val PREFS = "ark_prefs"
     private const val KEY_LAST_CHECK = "last_update_check_ms"
+    private const val KEY_DISMISSED_DAY = "update_dismissed_day"
+    private const val KEY_DISMISSED_VER = "update_dismissed_ver"
     private const val CHECK_INTERVAL_MS = 4L * 60L * 60L * 1000L
+
+    private fun todayKey(): String {
+        val cal = Calendar.getInstance()
+        return "%04d-%02d-%02d".format(
+            cal.get(Calendar.YEAR),
+            cal.get(Calendar.MONTH) + 1,
+            cal.get(Calendar.DAY_OF_MONTH),
+        )
+    }
 
     fun shouldAutoCheck(context: Context): Boolean {
         val last = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getLong(KEY_LAST_CHECK, 0L)
@@ -38,6 +50,36 @@ object ArkUpdater {
             .edit()
             .putLong(KEY_LAST_CHECK, System.currentTimeMillis())
             .apply()
+    }
+
+    fun dismissUntilNextDay(context: Context, version: String) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_DISMISSED_DAY, todayKey())
+            .putString(KEY_DISMISSED_VER, version)
+            .apply()
+    }
+
+    fun isDismissedToday(context: Context, version: String): Boolean {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        return prefs.getString(KEY_DISMISSED_DAY, null) == todayKey() &&
+            prefs.getString(KEY_DISMISSED_VER, null) == version
+    }
+
+    fun formatReleaseNotes(raw: String): String {
+        return raw.lines()
+            .map { line ->
+                var s = line.trim()
+                s = s.replace(Regex("^#{1,6}\\s*"), "")
+                s = s.replace(Regex("^[-*]\\s+"), "• ")
+                s = s.replace(Regex("\\[([^\\]]+)]\\([^)]+\\)"), "$1")
+                s = s.replace("**", "").replace("__", "").replace("`", "")
+                s = s.replace(Regex("(?<!\\w)\\*([^*]+)\\*(?!\\w)"), "$1")
+                s
+            }
+            .joinToString("\n")
+            .replace(Regex("\n{3,}"), "\n\n")
+            .trim()
     }
 
     suspend fun checkForUpdate(currentVersion: String = BuildConfig.VERSION_NAME): Result<AndroidReleaseUpdate?> =

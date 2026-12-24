@@ -22,7 +22,9 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -53,6 +55,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionCommand
@@ -196,11 +201,32 @@ private fun ArkApp(initialSignedIn: Boolean) {
     val statusText = playbackState.statusText ?: downloadStatus ?: localStatus
     var lyricsState by remember { mutableStateOf(LyricsState()) }
 
-    LaunchedEffect(signedIn) {
-        if (ArkUpdater.shouldAutoCheck(context)) {
-            ArkUpdater.markChecked(context)
-            ArkUpdater.checkForUpdate().getOrNull()?.let { availableUpdate = it }
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    fun checkUpdatesIfDue() {
+        if (!ArkUpdater.shouldAutoCheck(context)) return
+        scope.launch {
+            ArkUpdater.checkForUpdate().onSuccess { upd ->
+                ArkUpdater.markChecked(context)
+                if (upd != null && !ArkUpdater.isDismissedToday(context, upd.version)) {
+                    availableUpdate = upd
+                }
+            }
         }
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_START) {
+                checkUpdatesIfDue()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(signedIn) {
+        checkUpdatesIfDue()
         if (!signedIn) {
             likedIds = emptySet()
             return@LaunchedEffect
@@ -838,14 +864,21 @@ private fun ArkApp(initialSignedIn: Boolean) {
             }
 
             availableUpdate?.let { update ->
+                val cleanNotes = remember(update.notes) { ArkUpdater.formatReleaseNotes(update.notes) }
                 AlertDialog(
                     onDismissRequest = { if (updateDownloadProgress == null) availableUpdate = null },
                     containerColor = ArkSurfaceHigh,
                     title = { Text("Update available: v${update.version}", color = ArkText) },
                     text = {
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            if (update.notes.isNotBlank()) {
-                                Text(update.notes, style = MaterialTheme.typography.bodySmall, color = ArkTextDim)
+                            if (cleanNotes.isNotBlank()) {
+                                Box(
+                                    modifier = Modifier
+                                        .heightIn(max = 260.dp)
+                                        .verticalScroll(rememberScrollState()),
+                                ) {
+                                    Text(cleanNotes, style = MaterialTheme.typography.bodySmall, color = ArkTextDim)
+                                }
                             }
                             updateDownloadProgress?.let { p ->
                                 LinearProgressIndicator(
@@ -877,7 +910,10 @@ private fun ArkApp(initialSignedIn: Boolean) {
                     },
                     dismissButton = {
                         if (updateDownloadProgress == null) {
-                            TextButton(onClick = { availableUpdate = null }) {
+                            TextButton(onClick = {
+                                ArkUpdater.dismissUntilNextDay(context, update.version)
+                                availableUpdate = null
+                            }) {
                                 Text("Later", color = ArkTextDim)
                             }
                         }

@@ -6,8 +6,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Logout
@@ -221,16 +223,23 @@ private fun SettingsHub(
     }
 
     foundUpdate?.let { upd ->
+        val cleanNotes = remember(upd.notes) { ArkUpdater.formatReleaseNotes(upd.notes) }
         AlertDialog(
             onDismissRequest = { if (!downloadingUpdate) foundUpdate = null },
             containerColor = ArkSurfaceHigh,
             title = { Text("Update available: v${upd.version}", color = ArkText) },
             text = {
-                Text(
-                    upd.notes.ifBlank { "New Android release available." },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = ArkTextDim,
-                )
+                Box(
+                    modifier = Modifier
+                        .heightIn(max = 260.dp)
+                        .verticalScroll(rememberScrollState()),
+                ) {
+                    Text(
+                        cleanNotes.ifBlank { "New Android release available." },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ArkTextDim,
+                    )
+                }
             },
             confirmButton = {
                 TextButton(
@@ -250,7 +259,10 @@ private fun SettingsHub(
             },
             dismissButton = {
                 if (!downloadingUpdate) {
-                    TextButton(onClick = { foundUpdate = null }) {
+                    TextButton(onClick = {
+                        ArkUpdater.dismissUntilNextDay(context, upd.version)
+                        foundUpdate = null
+                    }) {
                         Text("Later", color = ArkTextDim)
                     }
                 }
@@ -359,15 +371,15 @@ private fun AboutSettingsScreen(onBack: () -> Unit) {
                                 contentDescription = null,
                                 tint = ArkText,
                             )
-                            Text("What's new in 1.0.1 (Android)", style = MaterialTheme.typography.titleMedium)
+                            Text("What's new in 1.0.2 (Android)", style = MaterialTheme.typography.titleMedium)
                         }
                         if (notesExpanded) {
                             Spacer(Modifier.height(8.dp))
                             val notes = listOf(
-                                "Christmas snow: soft falling snowflakes & mini player snow cap (Dec 1 – Jan 6, toggleable in Settings).",
-                                "Swipe left/right between Home, Explore, and Library tabs.",
-                                "Live search as you type, step-by-step back navigation, and offline downloads.",
-                                "Cover-reactive moving backdrop with cover-tinted accents and frosted-glass mini player.",
+                                "Automatic update checks on launch and returning to foreground (throttled every few hours).",
+                                "Tapping Later hides the update prompt until the next day.",
+                                "Clean, scrollable release notes in the update dialog.",
+                                "Christmas snow (Dec 1 – Jan 6) and swipeable Home, Explore, and Library tabs.",
                             )
                             notes.forEach { bullet ->
                                 Text(
