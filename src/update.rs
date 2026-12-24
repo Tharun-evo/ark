@@ -108,6 +108,7 @@ pub struct Updater {
     wake: Arc<dyn Fn() + Send + Sync>,
     notes: Notes,
     /// Total downloads of every release asset: None until asked, Some(None) while fetching.
+    #[allow(dead_code)]
     downloads: Arc<Mutex<Option<Option<u64>>>>,
     /// The nightly channel, rather than stable.
     nightly: Arc<AtomicBool>,
@@ -672,6 +673,7 @@ impl Updater {
     /// count added up (installers, plus the copies the updater fetched). A file published
     /// under both names (`ASSET_APPS`) has a count for each, so none counts twice. Fetched in
     /// the background the first time it's asked for; `None` until it arrives.
+    #[allow(dead_code)]
     pub fn downloads(&self) -> Option<u64> {
         {
             let mut d = self.downloads.lock().unwrap();
