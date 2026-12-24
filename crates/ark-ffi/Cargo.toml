@@ -1,0 +1,38 @@
+[package]
+name = "ark-ffi"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+description = "Android FFI bridge for Ark reusing src/ytm.rs, src/innertube.rs, src/webmusic.rs, and src/jsc.rs directly"
+
+# Standalone workspace so ark-ffi builds separately from the Windows desktop app.
+[workspace]
+
+[lib]
+name = "ark_ffi"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+anyhow = "1"
+base64 = "0.22"
+crossbeam-channel = "0.5"
+flate2 = "1"
+localzone = "0.3.1"
+log = "0.4"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "gzip", "json"] }
+roxmltree = "0.21"
+rquickjs = { version = "0.14.0", features = ["bindgen"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha1 = "0.10"
+sha2 = "0.10"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
+unicode-normalization = "0.1"
+url = "2"
+uuid = { version = "1", features = ["v4"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"
