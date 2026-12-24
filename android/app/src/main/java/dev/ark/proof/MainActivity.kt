@@ -1774,10 +1774,8 @@ private fun TrackRow(
                 .clip(RoundedCornerShape(8.dp))
                 .background(ArkSurfaceHigh),
         ) {
-            AsyncImage(
-                model = track.thumbnailUrl,
-                contentDescription = track.title,
-                contentScale = ContentScale.Crop,
+            TrackCoverImage(
+                track = track,
                 modifier = Modifier.fillMaxSize(),
             )
             if (isActive) {

@@ -30,6 +30,34 @@ import coil.compose.AsyncImage
 private val MiniDockBg = Color(0xF0343140) // --ark-dock-bg: rgba(52, 49, 64, 0.94)
 
 @Composable
+fun TrackCoverImage(
+    track: TrackItem,
+    preferHiRes: Boolean = false,
+    modifier: Modifier = Modifier,
+) {
+    val candidates = remember(track.id, track.thumbnailUrl, track.hiResThumbnailUrl, preferHiRes) {
+        buildList {
+            if (preferHiRes && !track.hiResThumbnailUrl.isNullOrBlank()) add(track.hiResThumbnailUrl)
+            if (!track.thumbnailUrl.isNullOrBlank()) add(track.thumbnailUrl)
+            if (track.id.isNotBlank()) {
+                add("https://i.ytimg.com/vi/${track.id}/hqdefault.jpg")
+                add("https://i.ytimg.com/vi/${track.id}/mqdefault.jpg")
+            }
+        }.distinct()
+    }
+    var attempt by remember(candidates) { mutableIntStateOf(0) }
+    AsyncImage(
+        model = candidates.getOrNull(attempt),
+        contentDescription = track.title,
+        contentScale = ContentScale.Crop,
+        onError = {
+            if (attempt + 1 < candidates.size) attempt++
+        },
+        modifier = modifier,
+    )
+}
+
+@Composable
 fun MiniPlayerBar(
     track: TrackItem,
     isPlaying: Boolean,
@@ -58,10 +86,8 @@ fun MiniPlayerBar(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                AsyncImage(
-                    model = track.thumbnailUrl,
-                    contentDescription = track.title,
-                    contentScale = ContentScale.Crop,
+                TrackCoverImage(
+                    track = track,
                     modifier = Modifier
                         .size(44.dp)
                         .clip(RoundedCornerShape(6.dp))
@@ -181,10 +207,9 @@ fun FullPlayerScreen(
                 .fillMaxWidth(),
             contentAlignment = Alignment.Center,
         ) {
-            AsyncImage(
-                model = track.hiResThumbnailUrl ?: track.thumbnailUrl,
-                contentDescription = track.title,
-                contentScale = ContentScale.Crop,
+            TrackCoverImage(
+                track = track,
+                preferHiRes = true,
                 modifier = Modifier
                     .widthIn(max = 320.dp)
                     .fillMaxWidth(0.9f)
