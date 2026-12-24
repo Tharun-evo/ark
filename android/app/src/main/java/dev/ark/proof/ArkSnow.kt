@@ -19,40 +19,28 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.delay
 import java.util.Calendar
 import kotlin.math.PI
 import kotlin.math.sin
 import kotlin.random.Random
 
-object SnowPrefs {
-    private const val PREFS_NAME = "ark_prefs"
-    private const val KEY_SNOW_ENABLED = "christmas_snow_enabled"
+internal fun isChristmasSeasonForDate(month: Int, day: Int): Boolean =
+    (month == Calendar.DECEMBER && day >= 1) || (month == Calendar.JANUARY && day <= 6)
 
-    private val _enabled = MutableStateFlow(true)
-    val enabled: StateFlow<Boolean> = _enabled.asStateFlow()
+fun isChristmasSeason(cal: Calendar = Calendar.getInstance()): Boolean =
+    isChristmasSeasonForDate(cal.get(Calendar.MONTH), cal.get(Calendar.DAY_OF_MONTH))
 
-    fun init(context: Context) {
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        _enabled.value = prefs.getBoolean(KEY_SNOW_ENABLED, true)
+private fun millisUntilNextMidnight(): Long {
+    val now = Calendar.getInstance()
+    val next = (now.clone() as Calendar).apply {
+        add(Calendar.DAY_OF_MONTH, 1)
+        set(Calendar.HOUR_OF_DAY, 0)
+        set(Calendar.MINUTE, 0)
+        set(Calendar.SECOND, 0)
+        set(Calendar.MILLISECOND, 500)
     }
-
-    fun setEnabled(context: Context, value: Boolean) {
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit()
-            .putBoolean(KEY_SNOW_ENABLED, value)
-            .apply()
-        _enabled.value = value
-    }
-
-    fun isChristmasSeason(): Boolean {
-        val cal = Calendar.getInstance()
-        val month = cal.get(Calendar.MONTH)
-        val day = cal.get(Calendar.DAY_OF_MONTH)
-        return (month == Calendar.DECEMBER && day >= 1) || (month == Calendar.JANUARY && day <= 6)
-    }
+    return (next.timeInMillis - now.timeInMillis).coerceIn(1_000L, 24L * 60L * 60L * 1000L + 1_000L)
 }
 
 private data class Snowflake(
@@ -67,8 +55,27 @@ private data class Snowflake(
 
 @Composable
 fun rememberSnowActive(): Boolean {
-    val enabled by SnowPrefs.enabled.collectAsState()
-    return enabled && SnowPrefs.isChristmasSeason()
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var active by remember { mutableStateOf(isChristmasSeason()) }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_START || event == Lifecycle.Event.ON_RESUME) {
+                active = isChristmasSeason()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(Unit) {
+        while (true) {
+            active = isChristmasSeason()
+            delay(millisUntilNextMidnight())
+        }
+    }
+
+    return active
 }
 
 @Composable

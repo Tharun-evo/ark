@@ -89,7 +89,6 @@ private fun SettingsHub(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val wifiOnly by DownloadStore.wifiOnly.collectAsState()
-    val snowEnabled by SnowPrefs.enabled.collectAsState()
     var updateStatus by remember { mutableStateOf<String?>(null) }
     var foundUpdate by remember { mutableStateOf<AndroidReleaseUpdate?>(null) }
     var downloadingUpdate by remember { mutableStateOf(false) }
@@ -147,26 +146,6 @@ private fun SettingsHub(
                         Switch(
                             checked = wifiOnly,
                             onCheckedChange = { DownloadStore.setWifiOnly(context, it) },
-                        )
-                    }
-                    HorizontalDivider(color = ArkOutlineVariant.copy(alpha = 0.4f))
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 64.dp)
-                            .clickable { SnowPrefs.setEnabled(context, !snowEnabled) }
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(14.dp),
-                    ) {
-                        Icon(Icons.Rounded.AcUnit, contentDescription = null, tint = ArkPrimary)
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Christmas snow", style = MaterialTheme.typography.titleMedium)
-                            Text("Falling snow & mini player snow cap (Dec 1 – Jan 6)", style = MaterialTheme.typography.bodySmall)
-                        }
-                        Switch(
-                            checked = snowEnabled,
-                            onCheckedChange = { SnowPrefs.setEnabled(context, it) },
                         )
                     }
                     HorizontalDivider(color = ArkOutlineVariant.copy(alpha = 0.4f))

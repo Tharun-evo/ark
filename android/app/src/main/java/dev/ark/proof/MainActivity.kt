@@ -145,7 +145,6 @@ class MainActivity : ComponentActivity() {
 
         ArkBridge.init(filesDir.absolutePath)
         DownloadStore.init(this)
-        SnowPrefs.init(this)
         val initialSignedIn = AuthStore.loadCookie(this)?.let { cookie ->
             ArkBridge.setCookie(cookie)
             true
