@@ -12,8 +12,9 @@ android {
         applicationId = "dev.ark.proof"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 5
+        versionName = "1.0.4"
+        resValue("string", "app_name", "Ark")
 
         ndk {
             abiFilters += listOf("arm64-v8a")
@@ -42,6 +43,10 @@ android {
     }
 
     buildTypes {
+        debug {
+            applicationIdSuffix = ".debug"
+            resValue("string", "app_name", "Ark Debug")
+        }
         release {
             isMinifyEnabled = true
             isShrinkResources = true
@@ -94,4 +99,7 @@ dependencies {
 
     // Android Keystore-backed EncryptedSharedPreferences for session cookies
     implementation("androidx.security:security-crypto:1.1.0-alpha06")
+
+    // Periodic background update checks
+    implementation("androidx.work:work-runtime-ktx:2.10.0")
 }

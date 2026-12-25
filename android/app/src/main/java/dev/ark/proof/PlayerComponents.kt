@@ -1,6 +1,13 @@
 package dev.ark.proof
 
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.Build
+import android.os.PowerManager
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -8,6 +15,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
@@ -17,17 +25,211 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.Player
 import coil.compose.AsyncImage
+import kotlin.random.Random
 
 private val MiniDockBg = Color(0xF0343140) // --ark-dock-bg: rgba(52, 49, 64, 0.94)
+
+@Composable
+fun TrackCoverImage(
+    track: TrackItem,
+    preferHiRes: Boolean = false,
+    modifier: Modifier = Modifier,
+) {
+    val candidates = remember(track.id, track.thumbnailUrl, track.hiResThumbnailUrl, preferHiRes) {
+        buildList {
+            if (preferHiRes && !track.hiResThumbnailUrl.isNullOrBlank()) add(track.hiResThumbnailUrl)
+            if (!track.thumbnailUrl.isNullOrBlank()) add(track.thumbnailUrl)
+            if (track.id.isNotBlank()) {
+                add("https://i.ytimg.com/vi/${track.id}/hqdefault.jpg")
+                add("https://i.ytimg.com/vi/${track.id}/mqdefault.jpg")
+            }
+        }.distinct()
+    }
+    var attempt by remember(candidates) { mutableIntStateOf(0) }
+    AsyncImage(
+        model = candidates.getOrNull(attempt),
+        contentDescription = track.title,
+        contentScale = ContentScale.Crop,
+        onError = {
+            if (attempt + 1 < candidates.size) attempt++
+        },
+        modifier = modifier,
+    )
+}
+
+private data class RainDrop(
+    val xFrac: Float,
+    val yOffset: Float,
+    val speedPerSec: Float,
+    val lenFrac: Float,
+    val alpha: Float,
+)
+
+@Composable
+fun RainPlayPauseButton(
+    isPlaying: Boolean,
+    accent: Color,
+    onClick: () -> Unit,
+    iconSize: Dp,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    var isForeground by remember { mutableStateOf(true) }
+    var isPowerSave by remember {
+        mutableStateOf(
+            (context.getSystemService(Context.POWER_SERVICE) as? PowerManager)?.isPowerSaveMode == true,
+        )
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START, Lifecycle.Event.ON_RESUME -> isForeground = true
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> isForeground = false
+                else -> {}
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    DisposableEffect(context) {
+        val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                isPowerSave = pm?.isPowerSaveMode == true
+            }
+        }
+        val filter = IntentFilter(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED)
+        if (Build.VERSION.SDK_INT >= 33) {
+            context.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            @Suppress("DEPRECATION")
+            context.registerReceiver(receiver, filter)
+        }
+        onDispose { runCatching { context.unregisterReceiver(receiver) } }
+    }
+
+    val drops = remember {
+        val rng = Random(20261225)
+        List(14) {
+            RainDrop(
+                xFrac = rng.nextFloat(),
+                yOffset = rng.nextFloat(),
+                speedPerSec = 0.85f + rng.nextFloat() * 0.95f,
+                lenFrac = 0.14f + rng.nextFloat() * 0.12f,
+                alpha = 0.25f + rng.nextFloat() * 0.35f,
+            )
+        }
+    }
+
+    var timeSec by remember { mutableFloatStateOf(0f) }
+    val shouldAnimate = isPlaying && isForeground && !isPowerSave
+    LaunchedEffect(shouldAnimate) {
+        if (!shouldAnimate) return@LaunchedEffect
+        var lastNanos = 0L
+        while (true) {
+            withFrameNanos { nanos ->
+                if (lastNanos != 0L) {
+                    val dt = (nanos - lastNanos) / 1_000_000_000f
+                    if (dt in 0f..0.25f) {
+                        timeSec += dt
+                    }
+                }
+                lastNanos = nanos
+            }
+        }
+    }
+
+    val tintBg = lerp(Color(0xFF1D1A26), accent, 0.38f).copy(alpha = 0.72f)
+    Box(
+        modifier = modifier
+            .clip(CircleShape)
+            .background(tintBg)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val w = size.width
+            val h = size.height
+            if (w <= 0f || h <= 0f) return@Canvas
+
+            // Soft top highlight
+            drawRect(
+                brush = Brush.verticalGradient(
+                    colors = listOf(Color.White.copy(alpha = 0.30f), Color.Transparent),
+                    startY = 0f,
+                    endY = h * 0.45f,
+                ),
+            )
+
+            // Angled pouring rain streaks + bottom splashes
+            val strokePx = 1.3.dp.toPx()
+            val slantFrac = 0.18f
+            for (d in drops) {
+                val p = (d.yOffset + timeSec * d.speedPerSec) % 1f
+                val yEnd = p * (h * 1.08f)
+                val len = h * d.lenFrac
+                val yStart = yEnd - len
+                val xEnd = d.xFrac * w - p * w * slantFrac * 0.35f
+                val xStart = xEnd + len * slantFrac
+                drawLine(
+                    color = Color.White.copy(alpha = d.alpha),
+                    start = Offset(xStart, yStart),
+                    end = Offset(xEnd, yEnd),
+                    strokeWidth = strokePx,
+                    cap = StrokeCap.Round,
+                )
+                if (p > 0.84f) {
+                    val sp = (p - 0.84f) / 0.16f
+                    val splashY = h * 0.91f
+                    val spread = 3.5.dp.toPx() * sp
+                    val sAlpha = d.alpha * (1f - sp)
+                    drawCircle(
+                        color = Color.White.copy(alpha = sAlpha),
+                        radius = 1.1.dp.toPx(),
+                        center = Offset(xEnd - spread, splashY - sp * 2.dp.toPx()),
+                    )
+                    drawCircle(
+                        color = Color.White.copy(alpha = sAlpha),
+                        radius = 1.1.dp.toPx(),
+                        center = Offset(xEnd + spread, splashY - sp * 2.dp.toPx()),
+                    )
+                }
+            }
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .border(BorderStroke(1.dp, Color.White.copy(alpha = 0.35f)), CircleShape),
+        )
+        Icon(
+            imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+            contentDescription = if (isPlaying) "Pause" else "Play",
+            tint = Color.White,
+            modifier = Modifier.size(iconSize),
+        )
+    }
+}
 
 @Composable
 fun MiniPlayerBar(
@@ -58,10 +260,8 @@ fun MiniPlayerBar(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                AsyncImage(
-                    model = track.thumbnailUrl,
-                    contentDescription = track.title,
-                    contentScale = ContentScale.Crop,
+                TrackCoverImage(
+                    track = track,
                     modifier = Modifier
                         .size(44.dp)
                         .clip(RoundedCornerShape(6.dp))
@@ -86,19 +286,13 @@ fun MiniPlayerBar(
                     Icon(Icons.Rounded.SkipPrevious, contentDescription = "Previous", tint = ArkText)
                 }
                 Box(modifier = Modifier.size(48.dp), contentAlignment = Alignment.Center) {
-                    FilledIconButton(
+                    RainPlayPauseButton(
+                        isPlaying = isPlaying,
+                        accent = accent,
                         onClick = onTogglePlay,
-                        colors = IconButtonDefaults.filledIconButtonColors(
-                            containerColor = accent,
-                            contentColor = ArkOnPrimary,
-                        ),
+                        iconSize = 24.dp,
                         modifier = Modifier.size(44.dp),
-                    ) {
-                        Icon(
-                            imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                            contentDescription = if (isPlaying) "Pause" else "Play",
-                        )
-                    }
+                    )
                 }
                 IconButton(onClick = onNext, modifier = Modifier.size(48.dp)) {
                     Icon(Icons.Rounded.SkipNext, contentDescription = "Next", tint = ArkText)
@@ -111,6 +305,14 @@ fun MiniPlayerBar(
                     .height(3.dp),
                 color = accent,
                 trackColor = ArkSurfaceHighest,
+            )
+        }
+        if (rememberSnowActive()) {
+            MiniPlayerSnowCap(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .height(10.dp),
             )
         }
     }
@@ -173,10 +375,9 @@ fun FullPlayerScreen(
                 .fillMaxWidth(),
             contentAlignment = Alignment.Center,
         ) {
-            AsyncImage(
-                model = track.hiResThumbnailUrl ?: track.thumbnailUrl,
-                contentDescription = track.title,
-                contentScale = ContentScale.Crop,
+            TrackCoverImage(
+                track = track,
+                preferHiRes = true,
                 modifier = Modifier
                     .widthIn(max = 320.dp)
                     .fillMaxWidth(0.9f)
@@ -263,20 +464,13 @@ fun FullPlayerScreen(
                 IconButton(onClick = onPrevious, modifier = Modifier.size(48.dp)) {
                     Icon(Icons.Rounded.SkipPrevious, contentDescription = "Previous", tint = ArkText, modifier = Modifier.size(32.dp))
                 }
-                FilledIconButton(
+                RainPlayPauseButton(
+                    isPlaying = isPlaying,
+                    accent = accent,
                     onClick = onTogglePlay,
-                    colors = IconButtonDefaults.filledIconButtonColors(
-                        containerColor = accent,
-                        contentColor = ArkOnPrimary,
-                    ),
+                    iconSize = 32.dp,
                     modifier = Modifier.size(64.dp),
-                ) {
-                    Icon(
-                        imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                        contentDescription = if (isPlaying) "Pause" else "Play",
-                        modifier = Modifier.size(32.dp),
-                    )
-                }
+                )
                 IconButton(onClick = onNext, modifier = Modifier.size(48.dp)) {
                     Icon(Icons.Rounded.SkipNext, contentDescription = "Next", tint = ArkText, modifier = Modifier.size(32.dp))
                 }
