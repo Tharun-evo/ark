@@ -1,0 +1,67 @@
+name: macOS Build
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    name: macos (${{ matrix.arch }})
+    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [aarch64, x86_64]
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+      VERSION: "1.0.0"
+      YTM_VERSION: "1.0.0"
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.arch }}-apple-darwin
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: macos-${{ matrix.arch }}
+
+      - name: Build
+        run: cargo build --release --locked --target ${{ matrix.arch }}-apple-darwin
+
+      - name: Package Ark.app, DMG, and portable zip
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          bin="target/${ARCH}-apple-darwin/release/ark"
+          stage="out/dmg-${ARCH}"
+          dmg="out/ark-setup-${VERSION}-macos-${ARCH}.dmg"
+          mkdir -p "$stage"
+          sh macos/bundle.sh "$bin" "$VERSION" "$stage"
+          cp LICENSE NOTICE.md "$stage/"
+          ln -s /Applications "$stage/Applications"
+          for try in 1 2 3; do
+            hdiutil create -volname "Ark" -srcfolder "$stage" -ov -format UDZO "$dmg" && break
+            sleep 10
+          done
+          [ -f "$dmg" ]
+
+          dir="ark-portable-${VERSION}-macos-${ARCH}"
+          mkdir -p "out/$dir"
+          sh macos/bundle.sh "$bin" "$VERSION" "out/$dir" portable
+          cp LICENSE NOTICE.md "out/$dir/"
+          ditto -c -k --norsrc --keepParent "out/$dir" "out/$dir.zip"
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v5
+        with:
+          name: ark-macos-${{ matrix.arch }}
+          path: |
+            out/ark-setup-${{ env.VERSION }}-macos-${{ matrix.arch }}.dmg
+            out/ark-portable-${{ env.VERSION }}-macos-${{ matrix.arch }}.zip
+          if-no-files-found: error
