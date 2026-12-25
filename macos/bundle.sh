@@ -13,12 +13,12 @@ kind=$4
 [ -n "$bin" ] && [ -n "$version" ] && [ -n "$out" ] || { echo "usage: $0 <binary> <version> <out dir>"; exit 1; }
 here=$(cd "$(dirname "$0")" && pwd)
 icon="$here/../assets/icon/icon-macos.png"
-app="$out/ytm-rs.app"
+app="$out/Ark.app"
 
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-cp "$bin" "$app/Contents/MacOS/ytm-rs"
-chmod 755 "$app/Contents/MacOS/ytm-rs"
+cp "$bin" "$app/Contents/MacOS/ark"
+chmod 755 "$app/Contents/MacOS/ark"
 # macOS wants numbers only: a nightly (0.2.34-nightly.20261110) shows as its base version.
 sed "s/@VERSION@/${version%%-*}/g" "$here/Info.plist" > "$app/Contents/Info.plist"
 # English, the development region, so it's what macOS uses in every language.
@@ -30,16 +30,20 @@ cp "$here/InfoPlist.strings" "$app/Contents/Resources/en.lproj/InfoPlist.strings
 # 16 px has its own file, shrunk ahead of time and sharpened: sips blurs the face that small.
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-set=$tmp/ytm-rs.iconset
+set=$tmp/ark.iconset
 mkdir "$set"
 cp "$here/../assets/icon/icon-macos-16.png" "$set/icon_16x16.png"
 for spec in 32:16x16@2x 32:32x32 64:32x32@2x 128:128x128 256:128x128@2x 256:256x256; do
     sips -z "${spec%%:*}" "${spec%%:*}" "$icon" --out "$set/icon_${spec#*:}.png" >/dev/null
 done
-iconutil -c icns "$set" -o "$app/Contents/Resources/ytm-rs.icns"
+iconutil -c icns "$set" -o "$app/Contents/Resources/ark.icns"
+
+# Include license and notices inside the app bundle.
+cp "$here/../LICENSE" "$app/Contents/Resources/LICENSE"
+cp "$here/../NOTICE.md" "$app/Contents/Resources/NOTICE.md"
 
 # Before signing: the signature seals everything in Resources.
 [ "$kind" = portable ] && cp "$here/portable.txt" "$app/Contents/Resources/portable.txt"
 
-codesign --force --sign - "$app"
+codesign --force --deep --sign - "$app"
 echo "Made $app"

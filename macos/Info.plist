@@ -7,13 +7,13 @@
 	<!-- Not the name people see: Finder shows the one in InfoPlist.strings only when this
 	     is the bundle's file name, which stays ytm-rs.app for copies that update themselves. -->
 	<key>CFBundleDisplayName</key>
-	<string>ytm-rs</string>
+	<string>Ark</string>
 	<key>CFBundleExecutable</key>
-	<string>ytm-rs</string>
+	<string>ark</string>
 	<key>CFBundleIconFile</key>
-	<string>ytm-rs</string>
+	<string>ark</string>
 	<key>CFBundleIdentifier</key>
-	<string>io.github.grapedjuice.ytm-rs</string>
+	<string>io.github.tharunevo.ark</string>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
