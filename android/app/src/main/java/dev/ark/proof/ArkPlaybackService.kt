@@ -56,6 +56,8 @@ class ArkPlaybackService : MediaSessionService() {
     private var statsAccumulatedMs: Long = 0L
     private var statsCounted: Boolean = false
     private var retriedTrackId: String? = null
+    private var lastClient: String = "unknown"
+    private var lastRetryAttempted: Boolean = false
 
     private lateinit var exoPlayer: ExoPlayer
     private lateinit var sessionPlayer: ArkSessionPlayer
@@ -113,6 +115,7 @@ class ArkPlaybackService : MediaSessionService() {
                     DownloadStore.localAudioFile(this@ArkPlaybackService, track.id) == null
                 ) {
                     retriedTrackId = track.id
+                    lastRetryAttempted = true
                     playAt(queueIndex, isRetry = true)
                     return
                 }
@@ -206,6 +209,7 @@ class ArkPlaybackService : MediaSessionService() {
             appendLine("Ark ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
             appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL}")
             appendLine("Android: ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
+            appendLine("Client: $lastClient | Retry: ${if (lastRetryAttempted) "yes" else "no"}")
             append("Error: ${sanitizeErrorText(errorSummary)}")
         }
     }
@@ -227,11 +231,17 @@ class ArkPlaybackService : MediaSessionService() {
         if (index !in queue.indices) return
         queueIndex = index
         val track = queue[index]
-        if (!isRetry) retriedTrackId = null
+        if (!isRetry) {
+            retriedTrackId = null
+            lastRetryAttempted = false
+        } else {
+            lastRetryAttempted = true
+        }
         resolveJob?.cancel()
 
         val localFile = DownloadStore.localAudioFile(this, track.id)
         if (localFile != null) {
+            lastClient = "local file"
             val coverUri = DownloadStore.localCoverFile(this, track.id)?.let { Uri.fromFile(it).toString() }
             val offlineTrack = if (coverUri != null) {
                 track.copy(thumbnailUrl = coverUri, hiResThumbnailUrl = coverUri)
@@ -248,13 +258,16 @@ class ArkPlaybackService : MediaSessionService() {
         updateUiState(null, isLoading = true)
 
         resolveJob = serviceScope.launch {
-            val res = withContext(Dispatchers.IO) { ArkBridge.resolveStream(track.id) }
+            val res = withContext(Dispatchers.IO) {
+                ArkBridge.resolveStreamWithFallback(track.id, isRetry)
+            }
             runCatching {
                 val obj = JSONObject(res)
                 if (obj.has("error")) {
                     val err = sanitizeErrorText(obj.getString("error"))
                     if (!isRetry && retriedTrackId != track.id) {
                         retriedTrackId = track.id
+                        lastRetryAttempted = true
                         playAt(index, isRetry = true)
                     } else {
                         updateUiState(err, errorDetails = buildErrorDetails(err))
@@ -262,8 +275,19 @@ class ArkPlaybackService : MediaSessionService() {
                 } else {
                     val url = obj.getString("url")
                     val ua = obj.optString("user_agent", "")
+                    lastClient = obj.optString("client", "unknown")
                     if (ua.isNotBlank()) {
                         httpFactory.setUserAgent(ua)
+                    }
+                    if (lastClient.startsWith("WEB_REMIX")) {
+                        httpFactory.setDefaultRequestProperties(
+                            mapOf(
+                                "Origin" to "https://music.youtube.com",
+                                "Referer" to "https://music.youtube.com/",
+                            ),
+                        )
+                    } else {
+                        httpFactory.setDefaultRequestProperties(emptyMap())
                     }
                     exoPlayer.setMediaItem(buildMediaItem(track, url))
                     exoPlayer.prepare()
@@ -274,6 +298,7 @@ class ArkPlaybackService : MediaSessionService() {
                 val err = sanitizeErrorText(it.message)
                 if (!isRetry && retriedTrackId != track.id) {
                     retriedTrackId = track.id
+                    lastRetryAttempted = true
                     playAt(index, isRetry = true)
                 } else {
                     updateUiState("Stream error: $err", errorDetails = buildErrorDetails("Stream error: $err"))

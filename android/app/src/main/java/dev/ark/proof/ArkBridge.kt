@@ -21,4 +21,5 @@ object ArkBridge {
     external fun setLike(videoId: String, like: Boolean): String
     external fun likedIds(): String
     external fun resolveStream(videoId: String): String
+    external fun resolveStreamWithFallback(videoId: String, preferFallback: Boolean): String
 }

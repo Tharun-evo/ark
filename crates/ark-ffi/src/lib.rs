@@ -131,6 +131,7 @@ pub struct CollectionSummary {
 pub struct ResolvedStream {
     pub url: String,
     pub user_agent: String,
+    pub client: String,
     pub size: u64,
     pub duration_ms: u64,
     pub opus: bool,
@@ -457,57 +458,99 @@ pub fn fetch_lyrics_json(video_id: &str, title: &str, artist: &str, duration_sec
     Ok(serde_json::to_string(&out)?)
 }
 
-/// Resolve a playable audio stream using the same order as the Windows app:
-/// 1. Anonymous visionOS client with real `visitor_data` (retrying once with fresh visitor data).
-/// 2. If signed in and visionOS fails (bot check / LOGIN_REQUIRED / Premium / age-restricted),
-///    fall back to `webmusic::Session::audio_stream` + `jsc::Solver` (QuickJS).
-pub fn resolve_stream_json(video_id: &str) -> anyhow::Result<String> {
+async fn resolve_via_webmusic(
+    http: &reqwest::Client,
+    solver: &jsc::Solver,
+    sess: &webmusic::Session,
+    video_id: &str,
+) -> anyhow::Result<(innertube::Stream, &'static str, &'static str)> {
+    match sess.audio_stream(http, solver, video_id, innertube::Want::Play).await? {
+        webmusic::Audio::YouTube(s) => Ok((s, webmusic::UA, "WEB_REMIX")),
+        webmusic::Audio::Feed(f) => Ok((
+            innertube::Stream {
+                url: f.url,
+                size: 0,
+                duration_ms: f.duration_ms,
+                loudness_db: None,
+                opus: false,
+                itag: 0,
+                bitrate: None,
+            },
+            webmusic::UA,
+            "WEB_REMIX (feed)",
+        )),
+    }
+}
+
+/// Resolve a playable audio stream using the same order as the Windows app,
+/// with an optional `prefer_fallback` mode for HTTP 403 retries.
+pub fn resolve_stream_with_fallback_json(video_id: &str, prefer_fallback: bool) -> anyhow::Result<String> {
     let st = state();
     let http = proxy::http();
     let session = st.session.lock().unwrap().clone();
     runtime().block_on(async {
-        let vd = st.api.visitor_data(false).await.unwrap_or_default();
-        let first = innertube::audio_stream(&http, video_id, &vd, innertube::Want::Play).await;
-        let stream = match first {
-            Ok(s) => Ok((s, innertube::UA)),
-            Err(first_err) => {
-                let vd2 = st.api.visitor_data(true).await.unwrap_or_default();
-                match innertube::audio_stream(&http, video_id, &vd2, innertube::Want::Play).await {
-                    Ok(s) => Ok((s, innertube::UA)),
-                    Err(second_err) => {
-                        if let Some(sess) = session {
-                            match sess.audio_stream(&http, &st.solver, video_id, innertube::Want::Play).await? {
-                                webmusic::Audio::YouTube(s) => Ok((s, webmusic::UA)),
-                                webmusic::Audio::Feed(f) => Ok((
-                                    innertube::Stream {
-                                        url: f.url,
-                                        size: 0,
-                                        duration_ms: f.duration_ms,
-                                        loudness_db: None,
-                                        opus: false,
-                                        itag: 0,
-                                        bitrate: None,
+        let vd = st.api.visitor_data(prefer_fallback).await.unwrap_or_default();
+        let stream: anyhow::Result<(innertube::Stream, &str, &str)> = if prefer_fallback {
+            if let Some(sess) = session.as_ref() {
+                match resolve_via_webmusic(&http, &st.solver, sess, video_id).await {
+                    Ok((s, ua, _)) => Ok((s, ua, "WEB_REMIX (403 fallback)")),
+                    Err(web_err) => match innertube::ios_producer_audio_stream(&http, video_id, &vd).await {
+                        Ok(s) => Ok((s, innertube::IOS_PRODUCER_UA, "iOS Producer (403 fallback)")),
+                        Err(ios_err) => Err(web_err.context(format!("iOS Producer fallback: {ios_err:#}"))),
+                    },
+                }
+            } else {
+                match innertube::ios_producer_audio_stream(&http, video_id, &vd).await {
+                    Ok(s) => Ok((s, innertube::IOS_PRODUCER_UA, "iOS Producer (403 fallback)")),
+                    Err(ios_err) => match innertube::audio_stream(&http, video_id, &vd, innertube::Want::Play).await {
+                        Ok(s) => Ok((s, innertube::UA, "visionOS (403 fallback)")),
+                        Err(vis_err) => Err(ios_err.context(format!("visionOS fallback: {vis_err:#}"))),
+                    },
+                }
+            }
+        } else {
+            let first = innertube::audio_stream(&http, video_id, &vd, innertube::Want::Play).await;
+            match first {
+                Ok(s) => Ok((s, innertube::UA, "visionOS")),
+                Err(first_err) => {
+                    let vd2 = st.api.visitor_data(true).await.unwrap_or_default();
+                    match innertube::audio_stream(&http, video_id, &vd2, innertube::Want::Play).await {
+                        Ok(s) => Ok((s, innertube::UA, "visionOS (fresh visitorData)")),
+                        Err(second_err) => {
+                            if let Some(sess) = session.as_ref() {
+                                match resolve_via_webmusic(&http, &st.solver, sess, video_id).await {
+                                    Ok(res) => Ok(res),
+                                    Err(web_err) => match innertube::ios_producer_audio_stream(&http, video_id, &vd2).await {
+                                        Ok(s) => Ok((s, innertube::IOS_PRODUCER_UA, "iOS Producer")),
+                                        Err(_) => Err(web_err),
                                     },
-                                    webmusic::UA,
-                                )),
+                                }
+                            } else {
+                                match innertube::ios_producer_audio_stream(&http, video_id, &vd2).await {
+                                    Ok(s) => Ok((s, innertube::IOS_PRODUCER_UA, "iOS Producer")),
+                                    Err(_) => Err(second_err.context(format!("initial attempt: {first_err:#}"))),
+                                }
                             }
-                        } else {
-                            Err(second_err.context(format!("initial attempt: {first_err:#}")))
                         }
                     }
                 }
             }
-        }?;
-        let (s, ua) = stream;
+        };
+        let (s, ua, client) = stream?;
         Ok(serde_json::to_string(&ResolvedStream {
             url: s.url,
             user_agent: ua.to_owned(),
+            client: client.to_owned(),
             size: s.size,
             duration_ms: s.duration_ms,
             opus: s.opus,
             itag: s.itag,
         })?)
     })
+}
+
+pub fn resolve_stream_json(video_id: &str) -> anyhow::Result<String> {
+    resolve_stream_with_fallback_json(video_id, false)
 }
 
 #[cfg(target_os = "android")]
@@ -651,6 +694,21 @@ mod android_jni {
     ) -> jstring {
         let out = match get_str(&mut env, &video_id) {
             Ok(id) => crate::resolve_stream_json(&id)
+                .unwrap_or_else(|e| serde_json::json!({ "error": format!("{e:#}") }).to_string()),
+            Err(e) => serde_json::json!({ "error": format!("{e:#}") }).to_string(),
+        };
+        into_jstring(env, out)
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_dev_ark_proof_ArkBridge_resolveStreamWithFallback(
+        mut env: JNIEnv,
+        _class: JClass,
+        video_id: JString,
+        prefer_fallback: jboolean,
+    ) -> jstring {
+        let out = match get_str(&mut env, &video_id) {
+            Ok(id) => crate::resolve_stream_with_fallback_json(&id, prefer_fallback != 0)
                 .unwrap_or_else(|e| serde_json::json!({ "error": format!("{e:#}") }).to_string()),
             Err(e) => serde_json::json!({ "error": format!("{e:#}") }).to_string(),
         };

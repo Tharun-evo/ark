@@ -135,8 +135,10 @@ class ArkDownloadService : Service() {
         dir.mkdirs()
 
         try {
-            val streamJson = ArkBridge.resolveStream(track.id)
-            val streamObj = JSONObject(streamJson)
+            var streamObj = JSONObject(ArkBridge.resolveStreamWithFallback(track.id, false))
+            if (streamObj.has("error")) {
+                streamObj = JSONObject(ArkBridge.resolveStreamWithFallback(track.id, true))
+            }
             if (streamObj.has("error")) {
                 val err = streamObj.getString("error")
                 DownloadStore.setState(track.id, DownloadState.Failed(err))
@@ -144,11 +146,12 @@ class ArkDownloadService : Service() {
                 return
             }
 
-            val streamUrl = streamObj.getString("url")
-            val ua = streamObj.optString("user_agent", "Ark-Android/0.1")
-            val expectedSize = streamObj.optLong("size", 0L)
-            val opus = streamObj.optBoolean("opus", false)
-            val audioFileName = if (opus) "audio.webm" else "audio.m4a"
+            var streamUrl = streamObj.getString("url")
+            var ua = streamObj.optString("user_agent", "Ark-Android/0.1")
+            var client = streamObj.optString("client", "")
+            var expectedSize = streamObj.optLong("size", 0L)
+            var opus = streamObj.optBoolean("opus", false)
+            var audioFileName = if (opus) "audio.webm" else "audio.m4a"
 
             if (!DownloadStore.hasEnoughStorage(this, expectedSize)) {
                 DownloadStore.setState(track.id, DownloadState.Failed("Low storage"))
@@ -156,13 +159,34 @@ class ArkDownloadService : Service() {
                 return
             }
 
-            val tmpAudio = File(dir, "$audioFileName.tmp")
-            val finalAudio = File(dir, audioFileName)
-            downloadUrlToFile(streamUrl, ua, tmpAudio, expectedSize) { pct ->
-                DownloadStore.setState(track.id, DownloadState.Downloading(pct))
-                currentTitle = track.title
-                currentProgress = (pct * 100f).toInt().coerceIn(0, 100)
-                updateNotification(force = false)
+            var tmpAudio = File(dir, "$audioFileName.tmp")
+            var finalAudio = File(dir, audioFileName)
+            try {
+                downloadUrlToFile(streamUrl, ua, client.startsWith("WEB_REMIX"), tmpAudio, expectedSize) { pct ->
+                    DownloadStore.setState(track.id, DownloadState.Downloading(pct))
+                    currentTitle = track.title
+                    currentProgress = (pct * 100f).toInt().coerceIn(0, 100)
+                    updateNotification(force = false)
+                }
+            } catch (e: IllegalStateException) {
+                if (e.message != "HTTP 403") throw e
+                tmpAudio.delete()
+                val retryObj = JSONObject(ArkBridge.resolveStreamWithFallback(track.id, true))
+                if (retryObj.has("error")) throw e
+                streamUrl = retryObj.getString("url")
+                ua = retryObj.optString("user_agent", ua)
+                client = retryObj.optString("client", "")
+                expectedSize = retryObj.optLong("size", 0L)
+                opus = retryObj.optBoolean("opus", false)
+                audioFileName = if (opus) "audio.webm" else "audio.m4a"
+                tmpAudio = File(dir, "$audioFileName.tmp")
+                finalAudio = File(dir, audioFileName)
+                downloadUrlToFile(streamUrl, ua, client.startsWith("WEB_REMIX"), tmpAudio, expectedSize) { pct ->
+                    DownloadStore.setState(track.id, DownloadState.Downloading(pct))
+                    currentTitle = track.title
+                    currentProgress = (pct * 100f).toInt().coerceIn(0, 100)
+                    updateNotification(force = false)
+                }
             }
 
             if (tmpAudio.length() == 0L) {
@@ -183,7 +207,7 @@ class ArkDownloadService : Service() {
                 val tmpCover = File(dir, "cover.jpg.tmp")
                 val finalCover = File(dir, "cover.jpg")
                 val ok = runCatching {
-                    downloadUrlToFile(coverUrl, ua, tmpCover, 0L) {}
+                    downloadUrlToFile(coverUrl, ua, false, tmpCover, 0L) {}
                     if (tmpCover.length() > 0L) {
                         if (finalCover.exists()) finalCover.delete()
                         if (!tmpCover.renameTo(finalCover)) {
@@ -242,6 +266,7 @@ class ArkDownloadService : Service() {
     private suspend fun downloadUrlToFile(
         urlStr: String,
         userAgent: String,
+        sendWebOrigin: Boolean,
         outFile: File,
         expectedSize: Long,
         onProgress: (Float) -> Unit,
@@ -251,6 +276,10 @@ class ArkDownloadService : Service() {
             readTimeout = 30_000
             instanceFollowRedirects = true
             setRequestProperty("User-Agent", userAgent)
+            if (sendWebOrigin) {
+                setRequestProperty("Origin", "https://music.youtube.com")
+                setRequestProperty("Referer", "https://music.youtube.com/")
+            }
         }
         try {
             val code = conn.responseCode
