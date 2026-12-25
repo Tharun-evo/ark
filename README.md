@@ -15,12 +15,12 @@ Ark is a native YouTube Music client for **Windows** and **Android** powered by 
 | Platform | Release | Asset |
 | --- | --- | --- |
 | **Windows** | [v1.0.0](https://github.com/Tharun-evo/ark/releases/tag/v1.0.0) | `ark-setup-1.0.0.exe` (with `ark-setup-1.0.0.exe.sig`) |
-| **Android** (`arm64-v8a`) | [android-v1.0.4](https://github.com/Tharun-evo/ark/releases/tag/android-v1.0.4) | `ark-android-1.0.4-arm64-v8a.apk` |
+| **Android** (`arm64-v8a`) | [android-v1.0.5](https://github.com/Tharun-evo/ark/releases/tag/android-v1.0.5) | `ark-android-1.0.5-arm64-v8a.apk` |
 
 ## Installation
 
 - **Windows**: Download and run `ark-setup-1.0.0.exe` from the [v1.0.0 release](https://github.com/Tharun-evo/ark/releases/tag/v1.0.0). It installs per-user without administrator access, and checks GitHub releases for Ed25519-signed updates.
-- **Android**: Download and install `ark-android-1.0.4-arm64-v8a.apk` from the [android-v1.0.4 release](https://github.com/Tharun-evo/ark/releases/tag/android-v1.0.4) (Android 8.0+, `arm64-v8a`). Sign in with your Google account inside the app. Future updates are checked against `android-v*` releases.
+- **Android**: Download and install `ark-android-1.0.5-arm64-v8a.apk` from the [android-v1.0.5 release](https://github.com/Tharun-evo/ark/releases/tag/android-v1.0.5) (Android 8.0+, `arm64-v8a`). Sign in with your Google account inside the app. Future updates are checked against `android-v*` releases.
 
 ## Building from source
 
