@@ -55,7 +55,7 @@ class ArkPlaybackService : MediaSessionService() {
     private var statsTrackId: String? = null
     private var statsAccumulatedMs: Long = 0L
     private var statsCounted: Boolean = false
-    private var retriedTrackId: String? = null
+    private var retryStage: Int = 0
     private var lastClient: String = "unknown"
     private var lastRetryAttempted: Boolean = false
 
@@ -111,12 +111,12 @@ class ArkPlaybackService : MediaSessionService() {
             override fun onPlayerError(error: PlaybackException) {
                 val track = queue.getOrNull(queueIndex)
                 if (track != null &&
-                    retriedTrackId != track.id &&
+                    retryStage < 2 &&
                     DownloadStore.localAudioFile(this@ArkPlaybackService, track.id) == null
                 ) {
-                    retriedTrackId = track.id
+                    retryStage += 1
                     lastRetryAttempted = true
-                    playAt(queueIndex, isRetry = true)
+                    playAt(queueIndex, stage = retryStage)
                     return
                 }
                 val raw = error.cause?.message ?: error.message ?: "Playback error"
@@ -209,7 +209,7 @@ class ArkPlaybackService : MediaSessionService() {
             appendLine("Ark ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
             appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL}")
             appendLine("Android: ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
-            appendLine("Client: $lastClient | Retry: ${if (lastRetryAttempted) "yes" else "no"}")
+            appendLine("Client: $lastClient | Retry: ${if (lastRetryAttempted) "yes (stage $retryStage)" else "no"}")
             append("Error: ${sanitizeErrorText(errorSummary)}")
         }
     }
@@ -227,14 +227,15 @@ class ArkPlaybackService : MediaSessionService() {
         return queueIndex > 0 || exoPlayer.currentPosition > 3000L
     }
 
-    private fun playAt(index: Int, isRetry: Boolean = false) {
+    private fun playAt(index: Int, stage: Int = 0) {
         if (index !in queue.indices) return
         queueIndex = index
         val track = queue[index]
-        if (!isRetry) {
-            retriedTrackId = null
+        if (stage == 0) {
+            retryStage = 0
             lastRetryAttempted = false
         } else {
+            retryStage = stage
             lastRetryAttempted = true
         }
         resolveJob?.cancel()
@@ -259,16 +260,15 @@ class ArkPlaybackService : MediaSessionService() {
 
         resolveJob = serviceScope.launch {
             val res = withContext(Dispatchers.IO) {
-                ArkBridge.resolveStreamWithFallback(track.id, isRetry)
+                ArkBridge.resolveStreamStage(track.id, stage)
             }
             runCatching {
                 val obj = JSONObject(res)
                 if (obj.has("error")) {
                     val err = sanitizeErrorText(obj.getString("error"))
-                    if (!isRetry && retriedTrackId != track.id) {
-                        retriedTrackId = track.id
+                    if (stage < 2) {
                         lastRetryAttempted = true
-                        playAt(index, isRetry = true)
+                        playAt(index, stage = stage + 1)
                     } else {
                         updateUiState(err, errorDetails = buildErrorDetails(err))
                     }
@@ -296,10 +296,9 @@ class ArkPlaybackService : MediaSessionService() {
                 }
             }.onFailure {
                 val err = sanitizeErrorText(it.message)
-                if (!isRetry && retriedTrackId != track.id) {
-                    retriedTrackId = track.id
+                if (stage < 2) {
                     lastRetryAttempted = true
-                    playAt(index, isRetry = true)
+                    playAt(index, stage = stage + 1)
                 } else {
                     updateUiState("Stream error: $err", errorDetails = buildErrorDetails("Stream error: $err"))
                 }

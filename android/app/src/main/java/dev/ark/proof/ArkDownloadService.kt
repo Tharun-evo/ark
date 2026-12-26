@@ -78,13 +78,13 @@ class ArkDownloadService : Service() {
                 return START_NOT_STICKY
             }
             ACTION_ENQUEUE -> {
+                startForegroundCompat(buildNotification())
                 val json = intent.getStringExtra(EXTRA_TRACKS_JSON) ?: "[]"
                 val tracks = parseTracksJson(json)
                 if (tracks.isEmpty()) {
                     checkIdle()
                     return START_NOT_STICKY
                 }
-                startForegroundCompat(buildNotification())
                 for (track in tracks) {
                     if (DownloadStore.localAudioFile(this, track.id) != null) {
                         DownloadStore.setState(track.id, DownloadState.Downloaded)
@@ -135,69 +135,70 @@ class ArkDownloadService : Service() {
         dir.mkdirs()
 
         try {
-            var streamObj = JSONObject(ArkBridge.resolveStreamWithFallback(track.id, false))
-            if (streamObj.has("error")) {
-                streamObj = JSONObject(ArkBridge.resolveStreamWithFallback(track.id, true))
-            }
-            if (streamObj.has("error")) {
-                val err = streamObj.getString("error")
-                DownloadStore.setState(track.id, DownloadState.Failed(err))
-                DownloadStore.setStatus("Download failed: $err")
-                return
-            }
-
-            var streamUrl = streamObj.getString("url")
-            var ua = streamObj.optString("user_agent", "Ark-Android/0.1")
-            var client = streamObj.optString("client", "")
-            var expectedSize = streamObj.optLong("size", 0L)
-            var opus = streamObj.optBoolean("opus", false)
-            var audioFileName = if (opus) "audio.webm" else "audio.m4a"
-
-            if (!DownloadStore.hasEnoughStorage(this, expectedSize)) {
-                DownloadStore.setState(track.id, DownloadState.Failed("Low storage"))
-                DownloadStore.setStatus("Low storage for ${track.title}")
-                return
-            }
-
-            var tmpAudio = File(dir, "$audioFileName.tmp")
+            var audioFileName = "audio.m4a"
             var finalAudio = File(dir, audioFileName)
-            try {
-                downloadUrlToFile(streamUrl, ua, client.startsWith("WEB_REMIX"), tmpAudio, expectedSize) { pct ->
-                    DownloadStore.setState(track.id, DownloadState.Downloading(pct))
-                    currentTitle = track.title
-                    currentProgress = (pct * 100f).toInt().coerceIn(0, 100)
-                    updateNotification(force = false)
+            var ua = "Ark-Android/0.1"
+            var downloaded = false
+            var lastErr = "Download failed"
+
+            for (stage in 0..2) {
+                val streamObj = JSONObject(ArkBridge.resolveStreamStage(track.id, stage))
+                if (streamObj.has("error")) {
+                    lastErr = streamObj.getString("error")
+                    continue
                 }
-            } catch (e: IllegalStateException) {
-                if (e.message != "HTTP 403") throw e
-                tmpAudio.delete()
-                val retryObj = JSONObject(ArkBridge.resolveStreamWithFallback(track.id, true))
-                if (retryObj.has("error")) throw e
-                streamUrl = retryObj.getString("url")
-                ua = retryObj.optString("user_agent", ua)
-                client = retryObj.optString("client", "")
-                expectedSize = retryObj.optLong("size", 0L)
-                opus = retryObj.optBoolean("opus", false)
+
+                val streamUrl = streamObj.getString("url")
+                ua = streamObj.optString("user_agent", ua)
+                val client = streamObj.optString("client", "")
+                val expectedSize = streamObj.optLong("size", 0L)
+                val opus = streamObj.optBoolean("opus", false)
                 audioFileName = if (opus) "audio.webm" else "audio.m4a"
-                tmpAudio = File(dir, "$audioFileName.tmp")
-                finalAudio = File(dir, audioFileName)
-                downloadUrlToFile(streamUrl, ua, client.startsWith("WEB_REMIX"), tmpAudio, expectedSize) { pct ->
-                    DownloadStore.setState(track.id, DownloadState.Downloading(pct))
-                    currentTitle = track.title
-                    currentProgress = (pct * 100f).toInt().coerceIn(0, 100)
-                    updateNotification(force = false)
+
+                if (!DownloadStore.hasEnoughStorage(this, expectedSize)) {
+                    DownloadStore.setState(track.id, DownloadState.Failed("Low storage"))
+                    DownloadStore.setStatus("Low storage for ${track.title}")
+                    return
                 }
+
+                val tmpAudio = File(dir, "$audioFileName.tmp")
+                finalAudio = File(dir, audioFileName)
+                try {
+                    downloadUrlToFile(streamUrl, ua, client.startsWith("WEB_REMIX"), tmpAudio, expectedSize) { pct ->
+                        DownloadStore.setState(track.id, DownloadState.Downloading(pct))
+                        currentTitle = track.title
+                        currentProgress = (pct * 100f).toInt().coerceIn(0, 100)
+                        updateNotification(force = false)
+                    }
+                } catch (e: IllegalStateException) {
+                    tmpAudio.delete()
+                    lastErr = e.message ?: "HTTP error"
+                    if (e.message == "HTTP 403" && stage < 2) {
+                        continue
+                    }
+                    throw e
+                }
+
+                if (tmpAudio.length() == 0L) {
+                    tmpAudio.delete()
+                    lastErr = "Empty audio"
+                    if (stage < 2) continue
+                    DownloadStore.setState(track.id, DownloadState.Failed(lastErr))
+                    return
+                }
+                if (finalAudio.exists()) finalAudio.delete()
+                if (!tmpAudio.renameTo(finalAudio)) {
+                    tmpAudio.copyTo(finalAudio, overwrite = true)
+                    tmpAudio.delete()
+                }
+                downloaded = true
+                break
             }
 
-            if (tmpAudio.length() == 0L) {
-                tmpAudio.delete()
-                DownloadStore.setState(track.id, DownloadState.Failed("Empty audio"))
+            if (!downloaded) {
+                DownloadStore.setState(track.id, DownloadState.Failed(lastErr))
+                DownloadStore.setStatus("Download failed: $lastErr")
                 return
-            }
-            if (finalAudio.exists()) finalAudio.delete()
-            if (!tmpAudio.renameTo(finalAudio)) {
-                tmpAudio.copyTo(finalAudio, overwrite = true)
-                tmpAudio.delete()
             }
 
             // Artwork download (non-fatal if unavailable)
