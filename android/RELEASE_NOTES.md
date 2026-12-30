@@ -1,3 +1,3 @@
-Ark Android 1.0.5
+Ark Android 1.0.6
 
-- Fixed songs not playing on some phones (error 403)
+- ~21.6% faster
