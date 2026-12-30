@@ -375,12 +375,13 @@ private fun AboutSettingsScreen(onBack: () -> Unit) {
                                 contentDescription = null,
                                 tint = ArkText,
                             )
-                            Text("What's new in 1.0.5 (Android)", style = MaterialTheme.typography.titleMedium)
+                            Text("What's new in ${BuildConfig.VERSION_NAME} (Android)", style = MaterialTheme.typography.titleMedium)
                         }
                         if (notesExpanded) {
                             Spacer(Modifier.height(8.dp))
                             val notes = listOf(
-                                "Fixed songs not playing on some phones (error 403).",
+                                "~21.6% faster",
+                                "Added Guest Login to Ark Android",
                             )
                             notes.forEach { bullet ->
                                 Text(
