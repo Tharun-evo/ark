@@ -31,6 +31,12 @@ object ListeningStatsStore {
     private val songs = LinkedHashMap<String, SongPlayStat>()
     private var lastSavedAtMs: Long = 0L
     private var dirty: Boolean = false
+    @Volatile
+    private var guestMode: Boolean = false
+
+    fun setGuestMode(guest: Boolean) {
+        guestMode = guest
+    }
 
     private val _stats = MutableStateFlow(ListeningStats())
     val stats: StateFlow<ListeningStats> = _stats.asStateFlow()
@@ -70,7 +76,7 @@ object ListeningStatsStore {
         deltaMs: Long,
         countPlay: Boolean,
     ) {
-        if (deltaMs <= 0L) return
+        if (guestMode || deltaMs <= 0L) return
         synchronized(lock) {
             totalMs += deltaMs
             val prev = songs[track.id]
@@ -106,6 +112,7 @@ object ListeningStatsStore {
     }
 
     fun flush(context: Context) {
+        if (guestMode) return
         synchronized(lock) {
             if (dirty) {
                 saveLocked(context)

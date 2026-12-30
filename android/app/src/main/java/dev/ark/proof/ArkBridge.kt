@@ -11,6 +11,7 @@ object ArkBridge {
 
     external fun init(dataDir: String)
     external fun setCookie(cookie: String)
+    external fun setGuestMode(guest: Boolean)
     external fun searchSongs(query: String): String
     external fun homeFeed(params: String): String
     external fun explore(): String

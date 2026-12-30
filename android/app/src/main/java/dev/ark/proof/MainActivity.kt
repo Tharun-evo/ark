@@ -153,7 +153,9 @@ class MainActivity : ComponentActivity() {
         ProfilePrefs.init(this)
         ArkUpdater.scheduleBackgroundCheck(this)
         val initialSignedIn = AuthStore.loadCookie(this)?.let { cookie ->
+            ArkBridge.setGuestMode(false)
             ArkBridge.setCookie(cookie)
+            ListeningStatsStore.setGuestMode(false)
             true
         } ?: false
 
@@ -173,7 +175,10 @@ private fun ArkApp(initialSignedIn: Boolean) {
     val scope = rememberCoroutineScope()
 
     var signedIn by remember { mutableStateOf(initialSignedIn) }
+    var isGuest by remember { mutableStateOf(false) }
     var showLoginWebView by remember { mutableStateOf(false) }
+    var showGuestRestrictionDialog by remember { mutableStateOf(false) }
+    var guestNoticeDismissed by remember { mutableStateOf(false) }
     var showSearch by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
     val pagerState = rememberPagerState(initialPage = 0, pageCount = { BottomTab.entries.size })
@@ -254,6 +259,10 @@ private fun ArkApp(initialSignedIn: Boolean) {
     }
 
     fun toggleLike(videoId: String) {
+        if (isGuest) {
+            showGuestRestrictionDialog = true
+            return
+        }
         val next = videoId !in likedIds
         likedIds = if (next) likedIds + videoId else likedIds - videoId
         scope.launch {
@@ -412,7 +421,10 @@ private fun ArkApp(initialSignedIn: Boolean) {
         LoginScreen(
             onSignedIn = { cookie ->
                 AuthStore.saveCookie(context, cookie)
+                ArkBridge.setGuestMode(false)
                 ArkBridge.setCookie(cookie)
+                ListeningStatsStore.setGuestMode(false)
+                isGuest = false
                 signedIn = true
                 showLoginWebView = false
             },
@@ -421,8 +433,16 @@ private fun ArkApp(initialSignedIn: Boolean) {
         return
     }
 
-    if (!signedIn) {
-        WelcomeScreen(onSignInClick = { showLoginWebView = true })
+    if (!signedIn && !isGuest) {
+        WelcomeScreen(
+            onSignInClick = { showLoginWebView = true },
+            onGuestClick = {
+                ArkBridge.setGuestMode(true)
+                ListeningStatsStore.setGuestMode(true)
+                guestNoticeDismissed = false
+                isGuest = true
+            },
+        )
         return
     }
 
@@ -439,12 +459,23 @@ private fun ArkApp(initialSignedIn: Boolean) {
     ) {
         if (showSettings) {
             SettingsScreen(
+                isGuest = isGuest,
+                onContinueWithGoogle = {
+                    showSettings = false
+                    showLoginWebView = true
+                },
                 onBack = { showSettings = false },
                 onSignOut = {
                     controller?.sendCustomCommand(SessionCommand(ArkPlaybackService.CMD_CLEAR_QUEUE, Bundle.EMPTY), Bundle.EMPTY)
-                    AuthStore.clear(context)
-                    ArkBridge.setCookie("")
-                    signedIn = false
+                    if (isGuest) {
+                        ArkBridge.setGuestMode(false)
+                        ListeningStatsStore.setGuestMode(false)
+                        isGuest = false
+                    } else {
+                        AuthStore.clear(context)
+                        ArkBridge.setCookie("")
+                        signedIn = false
+                    }
                     showSettings = false
                     overlay = PlayerOverlay.None
                 },
@@ -530,6 +561,36 @@ private fun ArkApp(initialSignedIn: Boolean) {
                         }
                     }
 
+                    if (isGuest && !guestNoticeDismissed) {
+                        Surface(
+                            color = ArkSurfaceHigh,
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, ArkOutlineVariant),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 4.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = "Guest mode: temporary session — guest accounts do not support permanent storage.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = ArkTextDim,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                IconButton(
+                                    onClick = { guestNoticeDismissed = true },
+                                    modifier = Modifier.size(32.dp),
+                                ) {
+                                    Icon(Icons.Rounded.Close, contentDescription = "Dismiss", tint = ArkTextDim, modifier = Modifier.size(16.dp))
+                                }
+                            }
+                        }
+                    }
+
                     Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                         if (openCollectionTitle != null) {
                             CollectionScreen(
@@ -542,13 +603,23 @@ private fun ArkApp(initialSignedIn: Boolean) {
                                 bottomPadding = listBottomPadding,
                                 onToggleLike = ::toggleLike,
                                 onDownloadClick = { track ->
-                                    when (downloadStates[track.id]) {
-                                        is DownloadState.Queued, is DownloadState.Downloading -> ArkDownloadService.cancelOne(context, track.id)
-                                        is DownloadState.Downloaded -> removeConfirmTrack = track
-                                        else -> ArkDownloadService.enqueue(context, listOf(track))
+                                    if (isGuest) {
+                                        showGuestRestrictionDialog = true
+                                    } else {
+                                        when (downloadStates[track.id]) {
+                                            is DownloadState.Queued, is DownloadState.Downloading -> ArkDownloadService.cancelOne(context, track.id)
+                                            is DownloadState.Downloaded -> removeConfirmTrack = track
+                                            else -> ArkDownloadService.enqueue(context, listOf(track))
+                                        }
                                     }
                                 },
-                                onDownloadAll = { ArkDownloadService.enqueue(context, collectionTracks) },
+                                onDownloadAll = {
+                                    if (isGuest) {
+                                        showGuestRestrictionDialog = true
+                                    } else {
+                                        ArkDownloadService.enqueue(context, collectionTracks)
+                                    }
+                                },
                                 onCancelAllDownloads = { ArkDownloadService.cancelAll(context) },
                                 onBack = {
                                     openCollectionTitle = null
@@ -641,15 +712,30 @@ private fun ArkApp(initialSignedIn: Boolean) {
                             },
                         )
                         BottomTab.Library -> LibraryTab(
+                            isGuest = isGuest,
                             activeTrackId = currentTrack?.id,
                             likedIds = likedIds,
                             downloadedTracks = downloadedTracks,
                             downloadStates = downloadStates,
                             wifiOnly = wifiOnly,
                             bottomPadding = listBottomPadding,
+                            onRequireSignIn = { showGuestRestrictionDialog = true },
+                            onContinueWithGoogle = { showLoginWebView = true },
                             onToggleLike = ::toggleLike,
-                            onToggleWifiOnly = { DownloadStore.setWifiOnly(context, !wifiOnly) },
-                            onRemoveDownload = { removeConfirmTrack = it },
+                            onToggleWifiOnly = {
+                                if (isGuest) {
+                                    showGuestRestrictionDialog = true
+                                } else {
+                                    DownloadStore.setWifiOnly(context, !wifiOnly)
+                                }
+                            },
+                            onRemoveDownload = {
+                                if (isGuest) {
+                                    showGuestRestrictionDialog = true
+                                } else {
+                                    removeConfirmTrack = it
+                                }
+                            },
                             onPlayTrack = { list, idx, src -> playAt(list, idx, src) },
                             onOpenCard = { card ->
                                 scope.launch {
@@ -919,12 +1005,45 @@ private fun ArkApp(initialSignedIn: Boolean) {
                     },
                 )
             }
+
+            if (showGuestRestrictionDialog) {
+                AlertDialog(
+                    onDismissRequest = { showGuestRestrictionDialog = false },
+                    containerColor = ArkSurfaceHigh,
+                    title = { Text("Sign in required", color = ArkText) },
+                    text = {
+                        Text(
+                            "Sign in to unlock this feature. Create an account or continue with Google to save your music and playlists.",
+                            color = ArkTextDim,
+                        )
+                    },
+                    confirmButton = {
+                        Button(
+                            onClick = {
+                                showGuestRestrictionDialog = false
+                                showLoginWebView = true
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = ArkPrimary, contentColor = ArkOnPrimary),
+                        ) {
+                            Text("Continue with Google")
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { showGuestRestrictionDialog = false }) {
+                            Text("Maybe Later", color = ArkTextDim)
+                        }
+                    },
+                )
+            }
         }
     }
 }
 
 @Composable
-private fun WelcomeScreen(onSignInClick: () -> Unit) {
+private fun WelcomeScreen(
+    onSignInClick: () -> Unit,
+    onGuestClick: () -> Unit,
+) {
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -965,18 +1084,34 @@ private fun WelcomeScreen(onSignInClick: () -> Unit) {
             )
         }
 
-        Button(
-            onClick = onSignInClick,
-            colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color(0xFF14121A)),
-            shape = RoundedCornerShape(999.dp),
+        Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .height(52.dp),
+                .fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Icon(Icons.Rounded.AccountCircle, contentDescription = null, modifier = Modifier.size(20.dp))
-            Spacer(Modifier.width(10.dp))
-            Text("Sign in with Google", style = MaterialTheme.typography.labelLarge, color = Color(0xFF14121A))
+            Button(
+                onClick = onSignInClick,
+                colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color(0xFF14121A)),
+                shape = RoundedCornerShape(999.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp),
+            ) {
+                Icon(Icons.Rounded.AccountCircle, contentDescription = null, modifier = Modifier.size(20.dp))
+                Spacer(Modifier.width(10.dp))
+                Text("Continue with Google", style = MaterialTheme.typography.labelLarge, color = Color(0xFF14121A))
+            }
+            OutlinedButton(
+                onClick = onGuestClick,
+                shape = RoundedCornerShape(999.dp),
+                border = BorderStroke(1.dp, ArkOutlineVariant),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp),
+            ) {
+                Text("Continue as Guest", style = MaterialTheme.typography.labelLarge, color = ArkText)
+            }
         }
     }
 }
@@ -1488,18 +1623,65 @@ private fun SearchScreen(
 
 @Composable
 private fun LibraryTab(
+    isGuest: Boolean,
     activeTrackId: String?,
     likedIds: Set<String>,
     downloadedTracks: List<TrackItem>,
     downloadStates: Map<String, DownloadState>,
     wifiOnly: Boolean,
     bottomPadding: Dp,
+    onRequireSignIn: () -> Unit,
+    onContinueWithGoogle: () -> Unit,
     onToggleLike: (String) -> Unit,
     onToggleWifiOnly: () -> Unit,
     onRemoveDownload: (TrackItem) -> Unit,
     onPlayTrack: (List<TrackItem>, Int, String) -> Unit,
     onOpenCard: (CardItem) -> Unit,
 ) {
+    if (isGuest) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 24.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Surface(
+                color = ArkSurfaceLow,
+                shape = RoundedCornerShape(20.dp),
+                border = BorderStroke(1.dp, ArkOutlineVariant),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier.padding(22.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Icon(Icons.Rounded.Lock, contentDescription = null, tint = ArkPrimary, modifier = Modifier.size(32.dp))
+                    Text("Library is locked in Guest mode", style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center)
+                    Text(
+                        text = "Sign in to unlock this feature. Create an account or continue with Google to save your music and playlists.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = ArkTextDim,
+                        textAlign = TextAlign.Center,
+                    )
+                    Button(
+                        onClick = onContinueWithGoogle,
+                        colors = ButtonDefaults.buttonColors(containerColor = ArkPrimary, contentColor = ArkOnPrimary),
+                        shape = RoundedCornerShape(999.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp),
+                    ) {
+                        Text("Continue with Google", style = MaterialTheme.typography.labelLarge)
+                    }
+                    TextButton(onClick = onRequireSignIn) {
+                        Text("Learn more", color = ArkTextDim)
+                    }
+                }
+            }
+        }
+        return
+    }
     var filter by remember { mutableStateOf("All") }
     var playlists by remember { mutableStateOf<List<CardItem>>(emptyList()) }
     var albums by remember { mutableStateOf<List<CardItem>>(emptyList()) }

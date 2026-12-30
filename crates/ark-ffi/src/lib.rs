@@ -54,6 +54,7 @@ pub mod lyrics_cache;
 pub mod lyrics;
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use serde::Serialize;
@@ -158,6 +159,7 @@ struct BridgeState {
     solver: jsc::Solver,
     lyrics: lyrics::Client,
     session: Mutex<Option<webmusic::Session>>,
+    guest_mode: AtomicBool,
 }
 
 static STATE: OnceLock<BridgeState> = OnceLock::new();
@@ -195,6 +197,7 @@ fn state() -> &'static BridgeState {
             lyrics: lyrics::Client::new(proxy::http(), &data_dir),
             data_dir,
             session: Mutex::new(None),
+            guest_mode: AtomicBool::new(false),
         }
     })
 }
@@ -229,6 +232,15 @@ fn card_summary(c: model::Card) -> Option<CardSummary> {
     })
 }
 
+pub fn set_guest_mode(guest: bool) {
+    let st = state();
+    st.guest_mode.store(guest, Ordering::Relaxed);
+    if guest {
+        *st.session.lock().unwrap() = None;
+        st.api.sign_out();
+    }
+}
+
 /// Store the Google session cookie in memory only (never logged or persisted by Rust;
 /// Kotlin encrypts it with Android Keystore). Pass empty string to sign out.
 pub fn set_cookie(cookie: &str) {
@@ -241,6 +253,7 @@ pub fn set_cookie(cookie: &str) {
     }
     let session = webmusic::Session::new(trimmed.to_owned(), 0, None);
     if session.has_auth_cookie() {
+        st.guest_mode.store(false, Ordering::Relaxed);
         st.api.sign_in(session.clone());
         *st.session.lock().unwrap() = Some(session);
     } else {
@@ -351,14 +364,17 @@ pub fn explore_json() -> anyhow::Result<String> {
 
 pub fn set_like_json(video_id: &str, like: bool) -> anyhow::Result<String> {
     let st = state();
-    anyhow::ensure!(st.session.lock().unwrap().is_some(), "Sign in to like songs");
+    anyhow::ensure!(
+        !st.guest_mode.load(Ordering::Relaxed) && st.session.lock().unwrap().is_some(),
+        "Sign in to like songs"
+    );
     runtime().block_on(ytm::set_like(&st.api, video_id, like))?;
     Ok(serde_json::json!({ "liked": like }).to_string())
 }
 
 pub fn liked_ids_json() -> anyhow::Result<String> {
     let st = state();
-    if st.session.lock().unwrap().is_none() {
+    if st.guest_mode.load(Ordering::Relaxed) || st.session.lock().unwrap().is_none() {
         return Ok("[]".to_owned());
     }
     let col = runtime().block_on(ytm::playlist(&st.api, ytm::LIBRARY_SONGS, true, Some(200)))?;
@@ -375,7 +391,7 @@ pub fn mood_page_json(params: &str) -> anyhow::Result<String> {
 
 pub fn library_json() -> anyhow::Result<String> {
     let st = state();
-    if st.session.lock().unwrap().is_none() {
+    if st.guest_mode.load(Ordering::Relaxed) || st.session.lock().unwrap().is_none() {
         return Ok(serde_json::to_string(&LibrarySummary {
             playlists: Vec::new(),
             albums: Vec::new(),
@@ -607,6 +623,11 @@ mod android_jni {
     }
 
     #[unsafe(no_mangle)]
+    pub extern "system" fn Java_dev_ark_proof_ArkBridge_setGuestMode(_env: JNIEnv, _class: JClass, guest: jboolean) {
+        crate::set_guest_mode(guest != 0);
+    }
+
+    #[unsafe(no_mangle)]
     pub extern "system" fn Java_dev_ark_proof_ArkBridge_searchSongs(mut env: JNIEnv, _class: JClass, query: JString) -> jstring {
         let out = match get_str(&mut env, &query) {
             Ok(q) => crate::search_songs_json(&q).unwrap_or_else(|e| serde_json::json!({ "error": format!("{e:#}") }).to_string()),
@@ -753,5 +774,19 @@ mod android_jni {
             Err(e) => serde_json::json!({ "error": format!("{e:#}") }).to_string(),
         };
         into_jstring(env, out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn guest_mode_blocks_protected_operations() {
+        set_guest_mode(true);
+        assert!(set_like_json("dQw4w9WgXcQ", true).is_err());
+        assert_eq!(liked_ids_json().unwrap(), "[]");
+        assert_eq!(library_json().unwrap(), r#"{"playlists":[],"albums":[]}"#);
+        set_guest_mode(false);
     }
 }

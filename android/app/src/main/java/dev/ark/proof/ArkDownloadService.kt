@@ -79,6 +79,11 @@ class ArkDownloadService : Service() {
             }
             ACTION_ENQUEUE -> {
                 startForegroundCompat(buildNotification())
+                if (AuthStore.loadCookie(this).isNullOrBlank()) {
+                    DownloadStore.setStatus("Sign in to download songs")
+                    checkIdle()
+                    return START_NOT_STICKY
+                }
                 val json = intent.getStringExtra(EXTRA_TRACKS_JSON) ?: "[]"
                 val tracks = parseTracksJson(json)
                 if (tracks.isEmpty()) {

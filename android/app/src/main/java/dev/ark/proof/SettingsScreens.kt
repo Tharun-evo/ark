@@ -35,6 +35,8 @@ enum class SettingsPage {
 
 @Composable
 fun SettingsScreen(
+    isGuest: Boolean = false,
+    onContinueWithGoogle: () -> Unit = {},
     onBack: () -> Unit,
     onSignOut: () -> Unit,
 ) {
@@ -51,6 +53,8 @@ fun SettingsScreen(
             onOpenAbout = { page = SettingsPage.About },
         )
         SettingsPage.Account -> AccountSettingsScreen(
+            isGuest = isGuest,
+            onContinueWithGoogle = onContinueWithGoogle,
             onBack = { page = SettingsPage.Hub },
             onSignOut = onSignOut,
         )
@@ -252,6 +256,8 @@ private fun SettingsHub(
 
 @Composable
 private fun AccountSettingsScreen(
+    isGuest: Boolean,
+    onContinueWithGoogle: () -> Unit,
     onBack: () -> Unit,
     onSignOut: () -> Unit,
 ) {
@@ -289,8 +295,11 @@ private fun AccountSettingsScreen(
                         Icon(Icons.Rounded.Person, contentDescription = null, tint = ArkOnPrimaryContainer)
                     }
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("YouTube Music", style = MaterialTheme.typography.titleMedium)
-                        Text("Signed in with Google", style = MaterialTheme.typography.bodySmall)
+                        Text(if (isGuest) "Guest Session" else "YouTube Music", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            if (isGuest) "Temporary session — data is not saved" else "Signed in with Google",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
                     }
                     OutlinedButton(
                         onClick = onSignOut,
@@ -298,14 +307,30 @@ private fun AccountSettingsScreen(
                     ) {
                         Icon(Icons.AutoMirrored.Rounded.Logout, contentDescription = null, tint = ArkText, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Sign out", color = ArkText, style = MaterialTheme.typography.labelLarge)
+                        Text(if (isGuest) "Exit guest" else "Sign out", color = ArkText, style = MaterialTheme.typography.labelLarge)
                     }
                 }
                 Text(
-                    text = "Your home feed, library, and playback come from this account. Session cookies are stored encrypted in Android Keystore.",
+                    text = if (isGuest) {
+                        "Guest accounts can browse and stream music, but likes, downloads, and playlists are disabled and not permanently saved."
+                    } else {
+                        "Your home feed, library, and playback come from this account. Session cookies are stored encrypted in Android Keystore."
+                    },
                     style = MaterialTheme.typography.bodyMedium,
                     color = ArkTextDim,
                 )
+                if (isGuest) {
+                    Button(
+                        onClick = onContinueWithGoogle,
+                        colors = ButtonDefaults.buttonColors(containerColor = ArkPrimary, contentColor = ArkOnPrimary),
+                        shape = RoundedCornerShape(999.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp),
+                    ) {
+                        Text("Continue with Google", style = MaterialTheme.typography.labelLarge)
+                    }
+                }
             }
         }
     }
